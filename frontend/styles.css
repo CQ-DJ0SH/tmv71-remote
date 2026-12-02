@@ -899,8 +899,9 @@ body.theme-light .asr-card.mod .ac-avatar{box-shadow:0 0 0 2px #7d8f9caa}
   color:var(--text); background:transparent;
   border:none; border-bottom:1px solid #9fb4c2; outline:none;
 }
-/* attributed by voice rather than by a heard callsign — a dotted mark, so it is
-   never mistaken for the solid red of "just heard saying its call" */
+/* attributed by voice rather than by a heard callsign — a dashed green mark
+   (colour: .marked.byvoice below), so it is never mistaken for the solid red of
+   "just heard saying its call" */
 .asr-card.byvoice{border-style:dashed}
 .asr-card.byvoice .ac-avatar{border-style:dashed}
 /* the last voice decision, above the tray: stage 1 ("observe") is only visible
@@ -916,6 +917,9 @@ body.theme-light .asr-card.mod .ac-avatar{box-shadow:0 0 0 2px #7d8f9caa}
    "live right now", so it reads as activity rather than as a status colour */
 .asr-card.marked{border-color:#ff3b30; box-shadow:0 0 0 1px #ff3b3055, 0 1px 2px #0006}
 body.theme-light .asr-card.marked{border-color:#c1392f; box-shadow:0 0 0 1px #c1392f44}
+/* current by voice match: green instead of the red of a heard callsign */
+.asr-card.marked.byvoice{border-color:#3ec98a; box-shadow:0 0 0 1px #3ec98a55, 0 1px 2px #0006}
+body.theme-light .asr-card.marked.byvoice{border-color:#137a4a; box-shadow:0 0 0 1px #137a4a44}
 /* Held by hand: an inner neutral ring, drawn on top of whatever else marks the
    card, so "I picked this one" is distinguishable from "the recogniser picked
    it". Clicking the card again lets go. Must come AFTER .marked — both set
