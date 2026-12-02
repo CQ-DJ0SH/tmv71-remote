@@ -571,6 +571,10 @@ body.theme-light #asr-voice.act::before{
 #asr-voice:disabled{opacity:.4; cursor:default}
 /* learned voices — the list lives in its own dialog, opened from PROFILES */
 .spk-card{width:min(440px,94vw)}
+.spk-search{width:100%; box-sizing:border-box; margin:2px 0 4px; padding:5px 8px;
+  font-family:var(--font-mono); font-size:12px; color:var(--text);
+  background:var(--field-bg); border:1px solid var(--edge); border-radius:5px}
+.spk-row[hidden]{display:none}
 .spk-list{display:flex; flex-direction:column; gap:3px; margin:2px 0 8px;
   max-height:52vh; overflow-y:auto}
 .spk-row{

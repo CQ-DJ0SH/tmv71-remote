@@ -681,6 +681,11 @@ class CallsignService:
         self._jam_i = 0               # next entry of JAM_CHECK_S to run
         self._jam_busy = False        # an embedding for the check is under way
         self._jam_hit = False         # this over already dropped
+        # voice match while the over is still running
+        self._live_i = 0              # next entry of LIVE_CHECK_S to run
+        self._live_busy = False       # an embedding for the check is under way
+        self._live_hit = False        # this over is already assigned
+        self._live_vec = None         # (t0 of the over, its latest voiceprint)
 
     def _model_dir(self) -> str:
         if settings.asr_model_dir:
@@ -802,6 +807,61 @@ class CallsignService:
         pcm = np.concatenate([b for b in self._seg[-n:] if len(b)])
         self._jam_busy = True
         asyncio.create_task(self._jam_job(pcm, self._seg_t0))
+
+    # --- voice match during the over -------------------------------------
+    # A match made after the over came too late: an embedding costs ~0.6 s per
+    # second of audio on a Pi 4, so the answer for a long over arrived well into
+    # the next one and marked the previous speaker's card. The over is therefore
+    # matched while it runs, on its latest LIVE_WINDOW_S; the end of an over no
+    # longer moves the mark.
+    LIVE_CHECK_S = (4.0, 8.0, 12.0)
+    LIVE_WINDOW_S = 8.0
+    ENROL_MAX_S = 15.0    # audio behind one learned over; more only blocks the next check
+
+    def _live_tick(self) -> None:
+        if (self._live_hit or self._live_busy or not settings.spk_act
+                or self._live_i >= len(self.LIVE_CHECK_S)
+                or self._seg_speech < self.LIVE_CHECK_S[self._live_i]):
+            return
+        if any(h and t >= self._seg_t0 for (t, _c, h) in self._marks):
+            return                       # picked by hand: nothing left to guess
+        self._live_i += 1
+        n = int(self.LIVE_WINDOW_S / self.FRAME_S)
+        pcm = np.concatenate([b for b in self._seg[-n:] if len(b)])
+        self._live_busy = True
+        asyncio.create_task(self._live_job(pcm, self._seg_t0, self._seg_speech))
+
+    async def _live_job(self, pcm, t0: float, speech: float) -> None:
+        try:
+            vec = await asyncio.to_thread(self._spk.embed, pcm)
+            if vec is None:
+                return
+            self._live_vec = (t0, vec)
+            m = await asyncio.to_thread(self._spk.match, vec,
+                                        settings.spk_threshold, settings.spk_margin)
+            # the over may have ended, or a card been picked, meanwhile
+            current = bool(self._seg) and self._seg_t0 == t0
+            picked = any(h and t >= t0 for (t, _c, h) in self._marks)
+            self._log_match("live" if current and not picked else "live, too late",
+                            speech, m)
+            if not current or picked:
+                return
+            self._live_hit = bool(m["accept"])
+            self._seg_stat["live"] = self._seg_stat.get("live", 0) + 1
+            if m["accept"]:
+                self._seg_stat["liveok"] = self._seg_stat.get("liveok", 0) + 1
+            self._broadcast({"t": "asrvoice", "event": "match",
+                             "act": settings.spk_act, "live": True,
+                             "dur": round(speech, 1), **m})
+        finally:
+            self._live_busy = False
+
+    @staticmethod
+    def _log_match(when: str, speech: float, m: dict) -> None:
+        logging.getLogger("tmv71").info(
+            "voice match (%s, %.1f s): %s %.3f, next %s %.3f, margin %.3f -> %s",
+            when, speech, m["call"] or "-", m["score"], m["second"] or "-",
+            m["second_score"], m["margin"], "accepted" if m["accept"] else "rejected")
 
     async def _jam_job(self, pcm, t0: float) -> None:
         try:
@@ -1275,6 +1335,7 @@ class CallsignService:
             if not self._seg:
                 self._seg_t0 = time.monotonic()
                 self._jam_i, self._jam_hit = 0, False
+                self._live_i, self._live_hit = 0, False
                 # a new over has started: the panel uses this to release a manual
                 # card selection, which only ever overrides the over it was made in
                 self._broadcast({"t": "asrvoice", "event": "start"})
@@ -1283,6 +1344,7 @@ class CallsignService:
             self._seg_speech += dt
             self._seg_quiet = 0.0
             self._jam_tick()
+            self._live_tick()
             return
         if not self._seg:
             return
@@ -1361,18 +1423,29 @@ class CallsignService:
         # closed. Waiting briefly is what lets that over count as labelled.
         await asyncio.sleep(0.7)
         lo, hi = t0 - 0.3, t1 + 0.8
-        win = [m for m in self._marks if lo <= m[0] <= hi]
+        # a card picked by hand means the voice on the air at that moment, so it
+        # belongs to this over only if it was clicked while this over ran
+        def mine(m) -> bool:
+            return (t0 <= m[0] <= t1) if m[2] else (lo <= m[0] <= hi)
+        win = [m for m in self._marks if mine(m)]
         # consume them: the window of the NEXT over overlaps this one (it may
         # start 0.6 s after this one closed), and a call counted twice would file
         # the next speaker's voice under this speaker's callsign
-        self._marks = [m for m in self._marks if not lo <= m[0] <= hi]
-        vec = await asyncio.to_thread(self._spk.embed, pcm)
-        if vec is None:
-            return
+        self._marks = [m for m in self._marks if not mine(m)]
         call, why = self._enrol_label(
             win, t0, t1, speech, callsign_asr.normalize_call(settings.callsign),
             self._calls)
         self._seg_stat[why] = self._seg_stat.get(why, 0) + 1
+        if not call and why in ("multi", "brief"):
+            return          # labelled well enough for the card, not for a profile
+        live = self._live_vec
+        if not call and live and live[0] == t0:
+            vec = live[1]   # matched while it ran: no second embedding
+        else:
+            vec = await asyncio.to_thread(
+                self._spk.embed, pcm[-int(self.ENROL_MAX_S * 48000):])
+        if vec is None:
+            return
         if call == speaker_id.JAMMER:        # JAMMER pressed during this over
             self._file_jammer(vec)   # in the loop: it broadcasts
             return
@@ -1384,8 +1457,6 @@ class CallsignService:
                              "n": n, "dur": round(speech, 1),
                              "profiles": self._spk.stats()["profiles"]})
             return
-        if why in ("multi", "brief"):
-            return          # labelled well enough for the card, not for a profile
         # "early" and "void" fall through on purpose: the callsign heard there
         # is the one most likely to belong to someone else, so this is exactly
         # the voice worth matching against what we already know
@@ -1398,8 +1469,10 @@ class CallsignService:
         self._seg_stat["match"] += 1
         if m.get("accept"):
             self._seg_stat["accept"] += 1
-        self._broadcast({"t": "asrvoice", "event": "match", "act": settings.spk_act,
-                         "dur": round(speech, 1), **m})
+        self._log_match("end of over", speech, m)
+        # report only: the next station may be speaking by now
+        self._broadcast({"t": "asrvoice", "event": "match", "act": False,
+                         "final": settings.spk_act, "dur": round(speech, 1), **m})
 
     def _snap(self, calls):
         """Attach the recognizer's raw text / N-best to each call *now*.

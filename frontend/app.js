@@ -4736,6 +4736,7 @@ function spkListPaint(k) {
       box.appendChild(e);
     }
   }
+  spkSearch();
   const seg = $("#spk-seg"), g = k.seg;
   if (seg && g) {
     // What was learned, and what was deliberately not: an over is only filed
@@ -4747,7 +4748,8 @@ function spkListPaint(k) {
         + ` · skipped: too short ${g.short}, brief ${g.brief || 0},`
         + ` early mention ${g.early || 0}, two callsigns ${g.multi},`
         + ` unlisted ${g.void || 0}`
-        + ` · without a callsign ${g.nocall} · of those assigned ${g.accept}`
+        + ` · without a callsign ${g.nocall} · of those matched ${g.accept}`
+        + ` · during the over: ${g.live || 0} checked, ${g.liveok || 0} matched`
       : "no overs evaluated yet";
   }
 }
@@ -4807,9 +4809,32 @@ let spkOn = false, spkAct = false;
 const spkKey = ev => {
   if (ev.key === "Escape") { ev.preventDefault(); spkDlgClose(); }
 };
+// filter both lists; the field survives a repaint, since every push rebuilds the
+// rows. A zero may be typed as 0 or as the slashed one the list shows.
+function spkSearch() {
+  const q = ($("#spk-search")?.value || "").trim().toUpperCase().replace(/Ø/g, "0");
+  ["#spk-jam-list", "#spk-list"].forEach(sel => {
+    const box = $(sel);
+    if (!box) return;
+    box.querySelector(".spk-nohit")?.remove();
+    const rows = [...box.querySelectorAll(".spk-row:not(.spk-empty)")];
+    rows.forEach(r => {
+      const t = (r.querySelector("b")?.textContent || "").toUpperCase().replace(/Ø/g, "0");
+      r.hidden = !!q && !t.includes(q);
+    });
+    if (q && rows.length && rows.every(r => r.hidden)) {
+      const e = document.createElement("div");
+      e.className = "spk-row spk-empty spk-nohit";
+      e.textContent = "no match";
+      box.appendChild(e);
+    }
+  });
+}
+$("#spk-search")?.addEventListener("input", spkSearch);
 async function spkDlgOpen() {
   const m = $("#asr-spk-dlg");
   if (!m) return;
+  const sf = $("#spk-search"); if (sf) sf.value = "";
   try { reflectSpk(await api("GET", "/api/asr/speaker")); }
   catch (err) { toast("Stimmprofile: " + err.message, "err"); return; }
   m.classList.add("open");
@@ -4913,7 +4938,7 @@ function asrVoice(m) {
   const line = !m.call ? "Voice: no profile"
     : `Voice: ${callDisp(m.call)} ${m.score.toFixed(2)}`
       + (m.second ? ` (ahead of ${callDisp(m.second)}, margin ${m.margin.toFixed(2)})` : "")
-      + (m.accept ? (m.act ? " — assigned" : " — would assign") : " — not certain enough");
+      + (m.accept ? (m.act ? " — assigned" : m.final ? " — after the over" : " — would assign") : " — not certain enough");
   // Stage 1 annotates and stops there, so the decision can be compared with what
   // actually happened before anything is allowed to act on it.
   if (card) asrVoiceNote(card, line);
