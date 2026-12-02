@@ -666,6 +666,8 @@ class CallsignService:
         self._seg_t0 = 0.0            # monotonic start of that over
         self._seg_speech = 0.0        # seconds of speech in it
         self._seg_quiet = 0.0         # seconds since speech last stopped
+        self._seg_lev: list = []      # frame levels of this carrier (noise floor)
+        self._seg_thr = self.SPEECH_DB
         self._marks: list = []        # (ts, call, by_hand) labels for the over
         # Why so few voices get learned is the first question the panel raises,
         # so the segmenter counts what it did with each over instead of leaving
@@ -1149,6 +1151,7 @@ class CallsignService:
 
     async def _decode_loop(self) -> None:
         tail = 0
+        mic_end = 0.0                  # end of the MIC TEST hold-over (monotonic)
         while True:
             # ~0.25 s chunks give Vosk more context per step than 0.12 s did,
             # which measurably improves callsign recognition (fewer streaming-
@@ -1162,8 +1165,15 @@ class CallsignService:
             # mic audio too, regardless of the radio's busy state).
             active = self.audio.rx_busy or self.audio.mic_test
             pcm = self.audio.pop_asr_rx()
+            # MIC TEST is the operator at the mic, not a station on the air: the
+            # call is shown (our own included), but no voice is learned from it.
+            # Held on for a second after switch-off, while mic audio and the last
+            # utterance are still in the pipe.
+            if self.audio.mic_test:
+                mic_end = time.monotonic() + 1.0
+            mic = time.monotonic() < mic_end
             if settings.spk_enabled and self._spk.available:
-                self._seg_tick(pcm, active)
+                self._seg_tick(None if mic else pcm, active and not mic)
             calls = []
             try:
                 # Keep feeding for a couple of chunks after the over ends: the
@@ -1173,6 +1183,7 @@ class CallsignService:
                 if (active or tail > 0) and pcm is not None and len(pcm):
                     # speaker-jack card (dual): the radio de-emphasised it already
                     self._rec.deemph = self.audio.asr_flat
+                    self._rec.allow_own = mic
                     calls = self._snap(await asyncio.to_thread(self._rec.feed, pcm))
                 if active:
                     tail = 2
@@ -1183,7 +1194,7 @@ class CallsignService:
             except Exception:  # noqa: BLE001
                 calls = []
             for call, conf, text, nbest in calls:
-                await self._emit(call, conf, text, nbest)
+                await self._emit(call, conf, text, nbest, mic)
 
     # ---- speaker segmentation ---------------------------------------------
     # An over is bounded by the PAUSE in speech, not by the carrier. Through a
@@ -1192,7 +1203,15 @@ class CallsignService:
     # their voices averaged into mush. The pause is the only boundary that
     # survives repeater operation, and it works in simplex too (where the
     # carrier drop simply arrives first and closes the segment as well).
-    SPEECH_DB = -55.0     # same level that releases DROP after 3 s of silence
+    SPEECH_DB = -55.0     # absolute rule: below this it is always a pause
+    # On the flat feed of a standing repeater carrier a pause is not silence: in
+    # an 80 s recording no 50 ms frame fell below -45 dB, so the absolute rule
+    # alone never ended an over and every station landed in one segment. Same
+    # rule as DROP in the browser: the floor is the 5th percentile of the last
+    # 30 s, and up to 8 dB above it counts as pause. Capped, so a loud floor
+    # cannot swallow speech.
+    FLOOR_S, FLOOR_PCT, FLOOR_MARGIN_DB, FLOOR_CAP_DB = 30.0, 5, 8.0, -32.0
+    FLOOR_MIN_S = 3.0     # less history than this: absolute rule only
     # Measured on the two training recordings: the gaps between overs run from
     # 0.62 s upwards, and anything above that merged two stations into one
     # segment. 0.6 s split both recordings exactly (11/11 and 14/14 overs) with
@@ -1225,6 +1244,9 @@ class CallsignService:
         the one error that must not happen — it poisons a profile — so the level
         is measured finely enough to see the gap."""
         n = int(48000 * self.FRAME_S)
+        if not active:
+            self._seg_lev = []                     # next carrier, next floor
+        self._seg_thr = self._speech_thr()
         if pcm is None or not len(pcm):
             self._seg_step(None, active, 0.25)     # no audio = silence
             return
@@ -1232,12 +1254,23 @@ class CallsignService:
             f = pcm[i:i + n]
             self._seg_step(f, active, len(f) / 48000.0)
 
+    def _speech_thr(self) -> float:
+        lev = self._seg_lev
+        del lev[:-int(self.FLOOR_S / self.FRAME_S)]
+        if len(lev) < self.FLOOR_MIN_S / self.FRAME_S:
+            return self.SPEECH_DB
+        floor = float(np.percentile(lev, self.FLOOR_PCT))
+        return max(self.SPEECH_DB,
+                   min(floor + self.FLOOR_MARGIN_DB, self.FLOOR_CAP_DB))
+
     def _seg_step(self, frame, active: bool, dt: float) -> None:
         speech = False
         if frame is not None and len(frame):
             rms = float(np.sqrt(np.mean(np.asarray(frame, dtype=np.float64) ** 2)))
             db = 20.0 * math.log10(rms / 32768.0) if rms >= 1.0 else -90.0
-            speech = active and db > self.SPEECH_DB
+            speech = active and db > self._seg_thr
+            if active:
+                self._seg_lev.append(db)
         if speech:
             if not self._seg:
                 self._seg_t0 = time.monotonic()
@@ -1379,7 +1412,8 @@ class CallsignService:
         return [(c, cf, text, nbest) for c, cf in calls]
 
     async def _emit(self, call: str, conf: float,
-                    text: str = "", nbest: list | None = None) -> None:
+                    text: str = "", nbest: list | None = None,
+                    mic: bool = False) -> None:
         # A 6-char hit that isn't an assigned callsign but is one spurious letter
         # away from one is corrected: first try dropping the last character (a
         # trailing mishear or extra speech, DA1XY + "Portabel" -> DA1XYP), else a
@@ -1394,6 +1428,10 @@ class CallsignService:
                 assigned = [a for a in alts if a in self._calls]
                 if len(assigned) == 1:
                     call = assigned[0]
+        # the correction may turn a misread (DJ0SHL) into our own call, which the
+        # recognizer's filter could not see
+        if not mic and call == callsign_asr.normalize_call(settings.callsign):
+            return
         # Verify against the assigned-callsign list; a call not in it is flagged
         # VOID (still shown). When no list is loaded we can't verify -> valid.
         info = self._calls.get(call)
@@ -1404,7 +1442,7 @@ class CallsignService:
         s_lbl, band_lbl = self._rx_context()
         nbest = nbest or []
         now = time.monotonic()
-        if valid:
+        if valid and not mic:
             # Label for the speaker segmenter: this over carries a real callsign,
             # so its voiceprint can be filed under it. Recorded here rather than
             # after the de-dupe test, because a station repeating its call in a

@@ -210,6 +210,7 @@ class CallsignRecognizer:
         self._rec.SetWords(True)              # per-word confidence for gating
         self._rec.SetMaxAlternatives(N_ALTERNATIVES)   # N-best for rescoring
         self.own = normalize_call(own_call)
+        self.allow_own = False                # MIC TEST: report our own call too
         self.min_conf = min_conf
         self._is_valid = is_valid             # optional call->bool (assigned-list)
         self.last_text = ""                   # raw words of the last utterance (log)
@@ -311,7 +312,7 @@ class CallsignRecognizer:
                 seg = confs[a:b]
                 avg = sum(seg) / len(seg) if seg else 0.0
                 call = s[a:b]
-                if call == self.own or avg < self.min_conf:
+                if (call == self.own and not self.allow_own) or avg < self.min_conf:
                     continue
                 out.append((call, avg))
         return out
