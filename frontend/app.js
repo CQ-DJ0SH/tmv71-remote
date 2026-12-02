@@ -5568,16 +5568,24 @@ function connectCallsignWS() {
   ws.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.t === "status") { reflectAsr(m); return; }
-    if (m.t === "asrlog") { asrLog(m); return; }
+    if (m.t === "asrlog") {
+      asrLog(m);
+      // A repeat inside the 90 s de-dupe window ("muted") and a call entered by
+      // hand come without a "callsign" message, so the title is set from here.
+      if (m.call && (m.event === "muted" || m.manual)) showRxCall(m);
+      return;
+    }
     if (m.t === "asrdrop" && m.call) {
       asrCardDrop(m.call);
+      if ($("#rx-call")?.dataset.call === m.call) clearRxCall();
       if (m.profiles != null) spkCountPaint(m.profiles);
       return;
     }
     if (m.t === "asrvoice") { asrVoice(m); return; }
-    if (m.t === "asrclear") { asrClearView(); return; }
+    if (m.t === "asrclear") { asrClearView(); clearRxCall(); return; }
     if (m.t === "asrrename" && m.old) {
       asrRenameCard(m);
+      if ($("#rx-call")?.dataset.call === m.old) showRxCall({ ...m, call: m.new, valid: true });
       if (m.profiles != null) spkCountPaint(m.profiles);
       return;
     }
