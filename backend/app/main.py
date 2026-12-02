@@ -666,7 +666,7 @@ class CallsignService:
         self._seg_t0 = 0.0            # monotonic start of that over
         self._seg_speech = 0.0        # seconds of speech in it
         self._seg_quiet = 0.0         # seconds since speech last stopped
-        self._seg_lev: list = []      # frame levels of this carrier (noise floor)
+        self._seg_lev: list = []      # recent frame levels (noise floor)
         self._seg_thr = self.SPEECH_DB
         self._marks: list = []        # (ts, call, by_hand) labels for the over
         # Why so few voices get learned is the first question the panel raises,
@@ -1304,8 +1304,9 @@ class CallsignService:
         the one error that must not happen — it poisons a profile — so the level
         is measured finely enough to see the gap."""
         n = int(48000 * self.FRAME_S)
-        if not active:
-            self._seg_lev = []                     # next carrier, next floor
+        # The level history survives a carrier drop. Starting it anew let the
+        # first FLOOR_MIN_S of every carrier be judged by the absolute rule, which
+        # took the bare noise of a standing carrier for 3 s of speech.
         self._seg_thr = self._speech_thr()
         if pcm is None or not len(pcm):
             self._seg_step(None, active, 0.25)     # no audio = silence
@@ -1444,7 +1445,11 @@ class CallsignService:
         else:
             vec = await asyncio.to_thread(
                 self._spk.embed, pcm[-int(self.ENROL_MAX_S * 48000):])
-        if vec is None:
+        if vec is None:         # no voice in it: noise, a tone, an empty carrier
+            self._seg_stat["novoice"] = self._seg_stat.get("novoice", 0) + 1
+            logging.getLogger("tmv71").info(
+                "voice: no voiceprint in this over (%.1f s%s)", speech,
+                f", label {call} lost" if call else "")
             return
         if call == speaker_id.JAMMER:        # JAMMER pressed during this over
             self._file_jammer(vec)   # in the loop: it broadcasts
