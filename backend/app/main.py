@@ -53,7 +53,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import memory as memory_io
 from .config import APP_VERSION, save_runtime, settings
-from .models import (AsrManualRequest, AudioDeviceRequest, AudioDualRequest, AudioGainRequest,
+from .models import (AsrManualRequest, AsrModsRequest, AudioDeviceRequest, AudioDualRequest, AudioGainRequest,
                      AutoPowerOffRequest, KissConfigRequest,
                      BandDisplayRequest, BandLockRequest, BandModeRequest,
                      CallsignRequest,
@@ -742,6 +742,9 @@ class CallsignService:
             self._marks.append((now, call, True))
             return {"call": call, "learned": "current"}
         last = self._spk_last
+        if last and now - last[0] <= self.MANUAL_BACK_S and self._is_mod(call):
+            self._spk_last = None
+            return {"call": call, "learned": "", "mod": True}
         if last and now - last[0] <= self.MANUAL_BACK_S:
             self._spk_last = None
             n = self._spk.enrol(call, last[1])
@@ -751,6 +754,20 @@ class CallsignService:
                              "profiles": self._spk.stats()["profiles"]})
             return {"call": call, "learned": "previous", "n": n}
         return {"call": call, "learned": ""}
+
+    @staticmethod
+    def _is_mod(call: str) -> bool:
+        """Net control (MOD in the panel) is not learned: it speaks in nearly
+        every over, so its profile soaks up the voices it hands over to."""
+        return bool(call) and call in (settings.asr_mods or [])
+
+    def set_mods(self, calls) -> dict:
+        mods = sorted({"".join(ch for ch in (c or "").upper() if ch.isalnum())
+                       for c in calls} - {""})
+        if mods != sorted(settings.asr_mods or []):
+            settings.asr_mods = mods
+            save_runtime(asr_mods=mods)
+        return {"mods": mods}
 
     # how long after an over a hand-picked card still counts as its label
     MANUAL_BACK_S = 12.0
@@ -1439,6 +1456,9 @@ class CallsignService:
         self._seg_stat[why] = self._seg_stat.get(why, 0) + 1
         if not call and why in ("multi", "brief"):
             return          # labelled well enough for the card, not for a profile
+        if self._is_mod(call):
+            self._seg_stat["mod"] = self._seg_stat.get("mod", 0) + 1
+            return          # net control: neither learned nor matched
         live = self._live_vec
         if not call and live and live[0] == t0:
             vec = live[1]   # matched while it ran: no second embedding
@@ -2860,6 +2880,12 @@ async def asr_log_clear() -> dict:
 async def asr_log_rename(call: str, req: AsrRenameRequest) -> dict:
     """Correct the callsign on a contact card — the voice profile follows."""
     return callsign_svc.rename_call(call, req.call)
+
+
+@app.post("/api/asr/mods")
+async def asr_mods(req: AsrModsRequest) -> dict:
+    """The contacts flagged MOD — their voices are not learned."""
+    return callsign_svc.set_mods(req.calls)
 
 
 @app.post("/api/asr/mark")

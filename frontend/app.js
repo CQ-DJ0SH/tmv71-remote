@@ -4988,7 +4988,12 @@ try { asrMods = new Set(JSON.parse(localStorage.getItem(MOD_KEY) || "[]")); } ca
 const isMod = card => card?.dataset.mod === "1";
 const asrModSave = () => {
   try { localStorage.setItem(MOD_KEY, JSON.stringify([...asrMods])); } catch {}
+  asrModPush();
 };
+// the Pi needs the list too: no voice is learned for a contact flagged MOD
+function asrModPush() {
+  api("POST", "/api/asr/mods", { calls: [...asrMods] }).catch(() => {});
+}
 function asrSetMod(card, on) {
   if (!card) return;
   const call = card.dataset.call || "";
@@ -5013,8 +5018,8 @@ function asrModSync() {
   b.classList.toggle("on", on);
   b.setAttribute("aria-pressed", on ? "true" : "false");
   b.title = !call ? "Click a card, then mark it as net control"
-    : on ? call + " is net control — its talk time is not counted (click to undo)"
-         : call + " — mark as net control, talk time not counted";
+    : on ? call + " is net control — talk time not counted, voice not learned (click to undo)"
+         : call + " — mark as net control: talk time not counted, voice not learned";
 }
 $("#asr-mod")?.addEventListener("click", () => {
   if (overCard) asrSetMod(overCard, !isMod(overCard));
@@ -5593,6 +5598,7 @@ function connectCallsignWS() {
   ws.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.t === "status") { reflectAsr(m); return; }
+    if (m.t === "asrloghist" && asrMods.size) asrModPush();   // (re)connected
     if (m.t === "asrlog") {
       asrLog(m);
       // A repeat inside the 90 s de-dupe window ("muted") and a call entered by

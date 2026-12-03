@@ -228,6 +228,11 @@ class AsrConfigRequest(BaseModel):
     enabled: Optional[bool] = None
 
 
+class AsrModsRequest(BaseModel):
+    """The contacts flagged MOD (net control) in the panel."""
+    calls: list[str] = Field(default_factory=list, max_length=200)
+
+
 class AsrManualRequest(BaseModel):
     """Add a contact card by hand, for when the recognition misses one."""
     call: str = Field(min_length=3, max_length=12)

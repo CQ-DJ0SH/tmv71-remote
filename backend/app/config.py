@@ -155,6 +155,8 @@ class Settings(BaseSettings):
     # auto-DROP: a profile flagged as a jammer mutes the web audio for its over
     jam_drop: bool = False
     jam_threshold: float = 0.65    # stricter than spk_threshold: a wrong hit mutes a station
+    # contacts flagged MOD (net control) in the panel: no voice is learned for them
+    asr_mods: list = []
 
     # Maidenhead locator of this station (Settings > General). Used as the
     # position of the APRS beacon; 6 characters or more, or the square is
@@ -219,7 +221,7 @@ _RUNTIME_KEYS = ("serial_port", "serial_baud", "gpio_power_pin",
                  "selcall_own", "selcall_code",
                  "boot_mem_a", "boot_mem_b", "boot_control_band",
                  "spk_enabled", "spk_act", "spk_threshold", "spk_margin",
-                 "jam_drop", "jam_threshold")
+                 "jam_drop", "jam_threshold", "asr_mods")
 
 
 def _load_runtime() -> dict:
