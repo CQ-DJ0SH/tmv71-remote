@@ -4697,13 +4697,33 @@ function spkListPaint(k) {
   if (box) {
     box.textContent = "";
     const jamSet = new Set(k.jammers || []);
+    const vinfo = new Map((k.voices || []).map(v => [v.call, v]));
+    const when = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
     for (const [call, n] of (k.calls || [])) {
       if (jamSet.has(call)) continue;          // listed under JAMMERS
+      const v = vinfo.get(call) || {};
       const row = document.createElement("div");
       row.className = "spk-row";
       const c = document.createElement("b"); c.textContent = callDisp(call);
       const o = document.createElement("span");
-      o.textContent = n === 1 ? "1 over" : n + " overs";
+      o.className = "spk-info";
+      const l1 = document.createElement("span");
+      l1.className = "spk-l1";
+      l1.textContent = (n === 1 ? "1 over" : n + " overs")
+        + (v.name ? " · " + v.name + (v.city ? ", " + v.city : "") : "");
+      const l2 = document.createElement("span");
+      l2.className = "spk-l2";
+      const first = when(v.first), last = when(v.ts);
+      l2.textContent = [
+        first && first !== last ? "since " + first : "",
+        last ? "learned " + last : "",
+        v.near ? `closest ${callDisp(v.near)} ${Number(v.near_score).toFixed(2)}` : "",
+      ].filter(Boolean).join(" · ");
+      // a close neighbour is what gets two voices confused
+      l2.classList.toggle("near", Number(v.near_score) >= 0.75);
+      l2.title = v.near ? `Most similar profile: ${v.near} (cosine ${v.near_score}). `
+        + "Above ~0.75 the two are easily confused." : "";
+      o.append(l1, l2);
       // jammer flag: auto-DROP listens for the flagged voices
       const isJam = (k.jammers || []).includes(call);
       row.classList.toggle("spk-jammer", isJam);
@@ -4819,7 +4839,8 @@ function spkSearch() {
     box.querySelector(".spk-nohit")?.remove();
     const rows = [...box.querySelectorAll(".spk-row:not(.spk-empty)")];
     rows.forEach(r => {
-      const t = (r.querySelector("b")?.textContent || "").toUpperCase().replace(/Ø/g, "0");
+      const t = ((r.querySelector("b")?.textContent || "") + " "
+                 + (r.querySelector(".spk-l1")?.textContent || "")).toUpperCase().replace(/Ø/g, "0");
       r.hidden = !!q && !t.includes(q);
     });
     if (q && rows.length && rows.every(r => r.hidden)) {

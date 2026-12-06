@@ -717,7 +717,16 @@ class CallsignService:
                 "margin": settings.spk_margin,
                 "jam_drop": bool(settings.jam_drop),
                 "jam_threshold": settings.jam_threshold,
-                **self._spk.stats()}
+                **self._spk_stats()}
+
+    def _spk_stats(self) -> dict:
+        st = self._spk.stats()
+        for v in st.get("voices", []):           # holder from the offline register
+            info = self._calls.get(v["call"]) or {}
+            if info.get("name"):
+                v["name"] = info["name"]
+                v["city"] = info.get("city", "")
+        return st
 
     def mark_manual(self, call: str) -> dict:
         """A hand-picked card is a label — use it to learn the voice.

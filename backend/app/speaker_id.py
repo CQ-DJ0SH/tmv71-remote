@@ -156,8 +156,11 @@ class SpeakerBook:
         else:
             mean, n = v, 1
         jam = bool(cur.get("jammer")) if cur else call == JAMMER
-        keep = {k: cur[k] for k in ("name", "drops", "last") if cur and k in cur}
-        self._prof[call] = {"v": mean.tolist(), "n": n, "ts": int(time.time()), **keep}
+        keep = {k: cur[k] for k in ("name", "drops", "last", "first") if cur and k in cur}
+        now = int(time.time())
+        if not cur:
+            keep["first"] = now       # when the profile was started (older ones lack it)
+        self._prof[call] = {"v": mean.tolist(), "n": n, "ts": now, **keep}
         if jam:
             self._prof[call]["jammer"] = True
         self._save()
@@ -283,8 +286,11 @@ class SpeakerBook:
             m = min(int(p.get("n", 1)), MAX_WEIGHT)
             mean = self._unit(np.asarray(cur["v"]) * n + np.asarray(p["v"]) * m)
             jam = bool(cur.get("jammer") or p.get("jammer"))
+            firsts = [x["first"] for x in (cur, p) if x.get("first")]
             p = {"v": mean.tolist(), "n": int(cur.get("n", 1)) + int(p.get("n", 1)),
                  "ts": int(time.time())}
+            if firsts:
+                p["first"] = min(firsts)
             if jam:
                 p["jammer"] = True
         self._prof[new] = p
@@ -297,8 +303,28 @@ class SpeakerBook:
         self._save()
         return True
 
+    def voices(self) -> list:
+        """Per profile: overs, first and last learned, and the closest other
+        profile — two voices that sit close together are the ones that get
+        confused, so the list shows it."""
+        keys = list(self._prof)
+        out = []
+        if keys:
+            m = np.array([self._unit(self._prof[k]["v"]) for k in keys])
+            sim = m @ m.T
+            np.fill_diagonal(sim, -1.0)
+        for i, c in enumerate(keys):
+            p = self._prof[c]
+            d = {"call": c, "n": int(p.get("n", 1)), "ts": int(p.get("ts", 0)),
+                 "first": int(p.get("first", 0))}
+            if len(keys) > 1:
+                j = int(np.argmax(sim[i]))
+                d["near"], d["near_score"] = keys[j], round(float(sim[i, j]), 2)
+            out.append(d)
+        return sorted(out, key=lambda d: d["call"])
+
     def stats(self) -> dict:
-        return {"profiles": len(self._prof),
+        return {"profiles": len(self._prof), "voices": self.voices(),
                 "calls": sorted((c, int(p.get("n", 1))) for c, p in self._prof.items()),
                 "jammers": sorted(c for c, p in self._prof.items() if p.get("jammer")),
                 "jammer_info": sorted(
