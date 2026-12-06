@@ -12,6 +12,7 @@ backend/app/runtime.json
 backend/app/logbook.json
 # voice profiles (biometric data — stays on the Pi, never committed)
 backend/app/speakers.json
+backend/app/speakers.json.bak
 # ASR contact log (callsigns heard on the air) — stays on the Pi
 backend/app/asr_log.json
 

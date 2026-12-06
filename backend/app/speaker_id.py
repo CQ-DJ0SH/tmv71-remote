@@ -297,6 +297,22 @@ class SpeakerBook:
         self._save()
         return True
 
+    def clear_voices(self) -> int:
+        """Drop every learned voice; jammer profiles stay. The file as it was is
+        kept beside it (speakers.json.bak), the one way back from a wrong click."""
+        gone = [c for c, p in self._prof.items() if not p.get("jammer")]
+        if not gone:
+            return 0
+        try:
+            with open(_STORE + ".bak", "w", encoding="utf-8") as f:
+                json.dump(self._prof, f)
+        except OSError as exc:
+            log.warning("speaker profiles: backup failed: %s", exc)
+        for c in gone:
+            del self._prof[c]
+        self._save()
+        return len(gone)
+
     def forget(self, call: str) -> bool:
         if self._prof.pop((call or "").upper(), None) is None:
             return False

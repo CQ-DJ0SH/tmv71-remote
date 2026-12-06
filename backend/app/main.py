@@ -913,6 +913,12 @@ class CallsignService:
         self._broadcast({"t": "status", **st})
         return {"removed": bool(ok), **self.spk_status()}
 
+    def spk_clear(self) -> dict:
+        n = self._spk.clear_voices()
+        self._spk_last = None
+        self._broadcast({"t": "status", **self.status()})
+        return {"removed": n, **self.spk_status()}
+
     def spk_config(self, enabled=None, act=None, threshold=None,
                    margin=None, jam_drop=None, jam_threshold=None) -> dict:
         if jam_drop is not None:
@@ -2907,6 +2913,12 @@ async def asr_mark(req: AsrManualRequest) -> dict:
 async def asr_speaker_forget(call: str) -> dict:
     """Forget one learned voice."""
     return callsign_svc.spk_forget(call)
+
+
+@app.delete("/api/asr/speaker")
+async def asr_speaker_clear() -> dict:
+    """Forget every learned voice (jammer profiles stay)."""
+    return callsign_svc.spk_clear()
 
 
 @app.get("/api/asr/speaker")

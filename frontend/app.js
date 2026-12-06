@@ -4691,7 +4691,9 @@ function spkJamPaint(k) {
     box.appendChild(e);
   }
 }
+let spkLast = null;          // last profile state painted (for CLEAR ALL's count)
 function spkListPaint(k) {
+  spkLast = k;
   spkJamPaint(k);
   const box = $("#spk-list");
   if (box) {
@@ -4895,6 +4897,21 @@ $("#jam-threshold")?.addEventListener("change", async e => {
   catch (err) { toast("Jammer threshold: " + err.message, "err"); }
 });
 $("#asr-spk-close")?.addEventListener("click", spkDlgClose);
+$("#spk-clear")?.addEventListener("click", async () => {
+  const jam = new Set(spkLast?.jammers || []);
+  const n = (spkLast?.calls || []).filter(([c]) => !jam.has(c)).length;
+  if (!n) { toast("No voices learned", "ok"); return; }
+  const ok = await confirmDialog(
+    `Discard all ${n} learned voices? The jammer profiles stay;`
+    + " the Pi keeps the previous file as speakers.json.bak.",
+    { title: "CLEAR ALL", okText: "DELETE", cancelText: "CANCEL", danger: true });
+  if (!ok) return;
+  try {
+    const r = await api("DELETE", "/api/asr/speaker");
+    reflectSpk(r);
+    toast(`${r.removed} voice profiles discarded`, "ok");
+  } catch (err) { toast("Voice profiles: " + err.message, "err"); }
+});
 $("#asr-spk-dlg")?.addEventListener("mousedown", ev => {
   if (ev.target.id === "asr-spk-dlg") spkDlgClose();
 });
