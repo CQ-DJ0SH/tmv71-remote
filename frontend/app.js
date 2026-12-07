@@ -4404,16 +4404,46 @@ function overFocus(card, byVoice = false) {
 // Both now ask sqIsQuiet(), so they end at the same moment, on the same pause.
 const OVER_QUIET_MS = SQ_QUIET_MS;
 let overQuietSince = 0;
+// Who is TALKING in this over, as opposed to which card carries the mark. The
+// two part when a call is announced: the net control says "DC2FK, bitte", the
+// recogniser hears DC2FK and moves the mark there — but DC2FK has not spoken
+// yet. Ending the over on the pause used to drop that mark, so the station that
+// was just called came on the air unmarked. A card marked by a call HEARD from
+// somebody else is therefore carried across the pause as the next speaker.
+//   - an over that starts on a carried mark belongs to that card;
+//   - one that starts unmarked belongs to the net control if a card is flagged
+//     MOD (in a moderated round, the unannounced over is the moderator's), and
+//     otherwise to the first call heard in it ("hier DG9RE" names the speaker);
+//   - a voice match or a hand pick names the speaker outright.
+// A station that only gives its own call therefore still lets go at the pause.
+let overSpeaker = null;
+let overIdled = false;               // the last over ended on a pause
+function overModCard() {
+  return [...document.querySelectorAll("#asr-log .asr-card")].find(isMod) || null;
+}
+function overBegin() {
+  overSpeaker = overCard || overModCard();
+}
 function overQuietCheck(db) {
   const now = Date.now();
   // Timed from the last sample that still had speech in it, exactly as DROP
   // times its own release — so the two let go on the same poll, and the three
   // seconds are not counted from a moment that was already silent.
-  if (!sqIsQuiet(db)) { overQuietSince = now; return; }
+  if (!sqIsQuiet(db)) {
+    overQuietSince = now;
+    if (overIdled) {                 // speech after the pause: the next over
+      overIdled = false;
+      overBegin();
+      // a card carried across the pause starts counting now, on its own voice
+      if (overCard && overBusy && !overRunning()) { overStart = now; overPaint(); }
+    }
+    return;
+  }
   if (!overQuietSince) { overQuietSince = now; return; }
   if (now - overQuietSince < OVER_QUIET_MS) return;
   const began = overQuietSince;
   overQuietSince = 0;
+  overIdled = true;
   overIdle(began);
 }
 function overIdle(quietStart) {
@@ -4426,6 +4456,9 @@ function overIdle(quietStart) {
   overStart = 0;
   overSave();
   overUnpin();
+  // Announced by somebody else: keep the mark for the station that was called.
+  // The clock stays stopped until speech resumes (overQuietCheck).
+  if (overSpeaker && overCard !== overSpeaker) { asrRailSync(overCard); return; }
   overCard.classList.remove("marked", "byvoice");
   // The copy in the margin has to let go with it. Nothing syncs a card again
   // once it is no longer the focused one (overPaint only writes while the clock
@@ -4438,7 +4471,11 @@ function overIdle(quietStart) {
 }
 
 function overEdge(busy) {
-  if (busy && !overBusy) overStart = Date.now();     // carrier up -> clock runs
+  if (busy && !overBusy) {                           // carrier up -> clock runs
+    overStart = Date.now();
+    overIdled = false;
+    overBegin();
+  }
   else if (!busy && overBusy) overStop();
   overBusy = busy;
   overPaint();
@@ -4986,6 +5023,7 @@ function asrVoice(m) {
   // not moved either, so what is highlighted and what the timer counts on can
   // never drift apart.
   if (!m.accept || !m.act || !card || overPin) return;
+  overSpeaker = card;                            // the voice says who is talking
   asrMoveMark(card, true);
   overFocus(card, true);                         // no-op while a manual pin holds
   overPaint();
@@ -5148,6 +5186,7 @@ function asrCardBuild(e) {
   dur.addEventListener("click", ev => {
     ev.stopPropagation();
     overSetPin(card);                // starting a timer by hand is a manual pick
+    overSpeaker = card;
     overTeach(card);
     overFocus(card);
     if (overRunning()) overStop();
@@ -5188,6 +5227,7 @@ function asrCardBuild(e) {
     // the pin first, the mark second: the mark is what syncs the margin, and the
     // hold ring belongs to the same pick, so it has to be on the card by then
     overSetPin(card);           // hand-picked: the voice must not move it again
+    overSpeaker = card;         // ...and it is the one talking, not one called
     asrMoveMark(card);
     overTeach(card);            // ...and it teaches the voice recognition
     overFocus(card);            // deliberately no repaint — see overPaint()
@@ -5561,6 +5601,7 @@ function asrLog(e, fresh = true) {
   if (isNew) box.insertBefore(card, box.firstChild);
   if (fresh) {
     overUnpin();               // a heard callsign supersedes a hand-picked card
+    if (!overSpeaker) overSpeaker = card;              // "hier DG9RE" — see overBegin
     asrMoveMark(card);                                 // exactly one current card
     card.classList.remove("flash");
     void card.offsetWidth;                             // restart the animation
