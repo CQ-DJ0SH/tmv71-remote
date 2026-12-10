@@ -4358,6 +4358,17 @@ function overRelease(card) {
     asrModSync();                // no focused card -> MOD has nothing to act on
   }
 }
+// A voice assignment undone by hand: the profile behind it matched the wrong
+// station, so it goes (no undo — it relearns from the next labelled overs).
+async function overVoiceReject(card) {
+  const call = card.dataset.call;
+  overRelease(card);
+  if (overSpeaker === card) overSpeaker = null;
+  try {
+    reflectSpk(await api("DELETE", "/api/asr/speaker/" + encodeURIComponent(call)));
+    toast(`Wrong voice match — profile ${callDisp(call)} deleted`);
+  } catch (err) { toast("Voice profile: " + err.message, "err"); }
+}
 // Exactly one card carries the "current" mark, and the copy in the rail has to
 // carry it too. Setting it by hand used to stop at the panel: the only thing
 // that ever synced the rail was the running clock (overPaint), and clicking a
@@ -5224,6 +5235,9 @@ function asrCardBuild(e) {
   card.addEventListener("click", () => {
     // a second click on the held card lets go of it again
     if (overPin && card.classList.contains("pinned")) { overRelease(card); return; }
+    // a card the VOICE put the mark on, clicked: the match was wrong. Let go of
+    // it and delete that profile — it would only pull the next over again.
+    if (card.classList.contains("byvoice")) { overVoiceReject(card); return; }
     // the pin first, the mark second: the mark is what syncs the margin, and the
     // hold ring belongs to the same pick, so it has to be on the card by then
     overSetPin(card);           // hand-picked: the voice must not move it again

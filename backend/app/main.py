@@ -909,6 +909,10 @@ class CallsignService:
         """Drop one voice profile — for a station whose profile went bad (an
         over with two voices in it, a mis-heard call enrolled under it)."""
         ok = self._spk.forget(call)
+        # a label still waiting for this over must not enrol it straight back
+        self._marks = [m for m in self._marks if m[1] != call]
+        logging.getLogger("tmv71").info("voice profile %s deleted%s", call,
+                                        "" if ok else " (none)")
         st = self.status()
         self._broadcast({"t": "status", **st})
         return {"removed": bool(ok), **self.spk_status()}
