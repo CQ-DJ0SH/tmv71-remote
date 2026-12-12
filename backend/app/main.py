@@ -75,6 +75,7 @@ from .models import (AsrManualRequest, AsrModsRequest, AudioDeviceRequest, Audio
                      AsrJammerFlagRequest, AsrNameRequest)
 from . import aprs
 from . import kiss
+from .stall_watch import StallWatch
 from . import mixer
 from . import opus_mono
 from . import speaker_id
@@ -1976,6 +1977,8 @@ async def lifespan(app: FastAPI):
                 logging.getLogger("tmv71").warning(
                     "callsign ASR: could not auto-enable: %s", exc)
         audio_wd = asyncio.create_task(_audio_watchdog())
+        stall = StallWatch(radio_audio)        # logs who holds the audio up
+        stall.start()
     apo_task = asyncio.create_task(_auto_power_off_loop())
     ptt_wd = asyncio.create_task(_ptt_safety_loop())
     sq_task = asyncio.create_task(_rx_squelch_loop())
@@ -1984,6 +1987,7 @@ async def lifespan(app: FastAPI):
     yield
     if audio_wd:
         audio_wd.cancel()
+        stall.stop()
     await digi.stop()
     await kiss_srv.stop()
     await sel.stop()
