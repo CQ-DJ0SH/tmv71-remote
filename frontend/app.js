@@ -4315,7 +4315,7 @@ function overForget() {
   asrModSync();
 }
 // A card picked by hand outranks the voice recognition — always. The pin is
-// released when the next over starts (the backend says so), so the correction
+// released when the over ends (3 s pause, or the next carrier), so the correction
 // applies to the over it was made in and normal operation resumes afterwards.
 // A callsign actually HEARD still moves the mark: that is evidence, not a guess.
 let overPin = false;
@@ -4483,6 +4483,7 @@ function overIdle(quietStart) {
 
 function overEdge(busy) {
   if (busy && !overBusy) {                           // carrier up -> clock runs
+    overUnpin();                                     // a new over: the pick is done
     overStart = Date.now();
     overIdled = false;
     overBegin();
@@ -4988,7 +4989,11 @@ $("#asr-voice")?.addEventListener("click", async () => {
 // heard (enrolment, free) or matches it against the profiles. Stage 1 only
 // reports what it would have decided; stage 2 moves the mark and the timer.
 function asrVoice(m) {
-  if (m.event === "start") { overUnpin(); return; }      // new over
+  // The backend's "over" ends on a 0.6 s pause — a breath, for a listener. A
+  // hand pick therefore no longer lets go here: it is released with the mark,
+  // on the 3 s pause or the next carrier (overIdle / overEdge), so the white
+  // hold and the red ring go together instead of one after the other.
+  if (m.event === "start") return;
   if (m.event === "jam") {
     // auto-DROP: a flagged jammer is speaking — the same DROP as the button,
     // released by the same pause / busy-edge rules
