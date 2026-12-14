@@ -5046,11 +5046,12 @@ function voicePaint() {
   const el = $("#asr-voice-note");
   if (el) el.textContent = voiceLast;
 }
+// The tooltip keeps ONE line per kind — the profile size and the latest match —
+// replaced on every update. (It used to append, and the old German prefixes it
+// tried to cut no longer matched, so every over added another line.)
 function asrVoiceNote(card, line) {
-  card.dataset.vdbg = line;
-  const dbg = card.dataset.dbg || "";
-  const base = dbg.split("\nStimme")[0].split("\nStimmprofil")[0];
-  card.dataset.dbg = base + "\n" + line;
+  if (line.startsWith("Voice profile")) card.dataset.vpline = line;
+  else card.dataset.vmline = line;
   if (asrTip && asrTip.dataset.for === card.dataset.call) asrTipShow(card);
 }
 
@@ -5348,7 +5349,8 @@ function asrRenameCard(m) {
 // scrolling card grid an absolutely positioned one would be clipped
 let asrTip = null;
 function asrTipShow(card) {
-  const txt = card.dataset.dbg;
+  const d = card.dataset;
+  const txt = [d.dbg, d.vpline, d.vmline].filter(Boolean).join("\n");
   if (!txt) return;
   if (!asrTip) {
     asrTip = document.createElement("div");
