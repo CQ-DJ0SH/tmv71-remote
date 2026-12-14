@@ -166,6 +166,13 @@ class SpeakerBook:
         self._save()
         return n
 
+    def score(self, vec: list, call: str) -> float | None:
+        """Cosine of this voiceprint against one profile, None if it has none."""
+        p = self._prof.get((call or "").upper())
+        if not vec or p is None:
+            return None
+        return float(np.dot(self._unit(vec), self._unit(p["v"])))
+
     def match(self, vec: list, threshold: float, margin: float) -> dict:
         """Best profile for this over, with the runner-up that decides whether
         the answer may be trusted."""

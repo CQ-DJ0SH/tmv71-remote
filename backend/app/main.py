@@ -769,6 +769,29 @@ class CallsignService:
         hands over to. Hand picks still teach it (see _speaker_job)."""
         return bool(call) and call in (settings.asr_mods or [])
 
+    # A voice this close to the net control's profile is the net control.
+    # Measured 14.12.: its own overs score 0.70-0.84 against DM5RS, other
+    # stations' overs stay below 0.6 against it.
+    MOD_GUARD = 0.65
+
+    def _mod_voice(self, call: str, vec) -> bool:
+        """The over was labelled `call` from a HEARD callsign, but is the voice
+        the net control's? It names the next station at the end of its own over
+        ("DO2DLF, bitte"), and that last call would otherwise file the
+        moderator's voice under the station it called."""
+        for mod in settings.asr_mods or []:
+            s_mod = self._spk.score(vec, mod)
+            if s_mod is None or s_mod < self.MOD_GUARD:
+                continue
+            s_call = self._spk.score(vec, call)
+            if s_call is None or s_mod > s_call:
+                self._seg_stat["modvoice"] = self._seg_stat.get("modvoice", 0) + 1
+                logging.getLogger("tmv71").info(
+                    "voice: over labelled %s is net control %s (%.3f vs %s) - not learned",
+                    call, mod, s_mod, "none" if s_call is None else f"{s_call:.3f}")
+                return True
+        return False
+
     def set_mods(self, calls) -> dict:
         mods = sorted({"".join(ch for ch in (c or "").upper() if ch.isalnum())
                        for c in calls} - {""})
@@ -1496,6 +1519,8 @@ class CallsignService:
         if call == speaker_id.JAMMER:        # JAMMER pressed during this over
             self._file_jammer(vec)   # in the loop: it broadcasts
             return
+        if call and why != "manual" and self._mod_voice(call, vec):
+            call = None              # net control announcing: match, don't learn
         if call:
             n = await asyncio.to_thread(self._spk.enrol, call, vec)
             # the panel shows the number of learned voices, so every change to
