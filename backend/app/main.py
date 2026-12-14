@@ -752,9 +752,6 @@ class CallsignService:
             self._marks.append((now, call, True))
             return {"call": call, "learned": "current"}
         last = self._spk_last
-        if last and now - last[0] <= self.MANUAL_BACK_S and self._is_mod(call):
-            self._spk_last = None
-            return {"call": call, "learned": "", "mod": True}
         if last and now - last[0] <= self.MANUAL_BACK_S:
             self._spk_last = None
             n = self._spk.enrol(call, last[1])
@@ -767,8 +764,9 @@ class CallsignService:
 
     @staticmethod
     def _is_mod(call: str) -> bool:
-        """Net control (MOD in the panel) is not learned: it speaks in nearly
-        every over, so its profile soaks up the voices it hands over to."""
+        """Net control (MOD in the panel) is not learned from heard calls: it is
+        named in nearly every over, so such a profile soaks up the voices it
+        hands over to. Hand picks still teach it (see _speaker_job)."""
         return bool(call) and call in (settings.asr_mods or [])
 
     def set_mods(self, calls) -> dict:
@@ -1476,9 +1474,13 @@ class CallsignService:
         self._seg_stat[why] = self._seg_stat.get(why, 0) + 1
         if not call and why in ("multi", "brief"):
             return          # labelled well enough for the card, not for a profile
-        if self._is_mod(call):
+        if self._is_mod(call) and why != "manual":
+            # Net control is named in nearly every over, so a HEARD call is no
+            # evidence that it was speaking. A card picked by hand is: only that
+            # teaches its profile, which otherwise never gets good enough to be
+            # assigned.
             self._seg_stat["mod"] = self._seg_stat.get("mod", 0) + 1
-            return          # net control: neither learned nor matched
+            return
         live = self._live_vec
         if not call and live and live[0] == t0:
             vec = live[1]   # matched while it ran: no second embedding

@@ -5105,8 +5105,8 @@ function asrModSync() {
   b.classList.toggle("on", on);
   b.setAttribute("aria-pressed", on ? "true" : "false");
   b.title = !call ? "Click a card, then mark it as net control"
-    : on ? call + " is net control — talk time not counted, voice not learned (click to undo)"
-         : call + " — mark as net control: talk time not counted, voice not learned";
+    : on ? call + " is net control — talk time not counted, voice learned from hand picks only (click to undo)"
+         : call + " — mark as net control: talk time not counted, voice learned from hand picks only";
 }
 $("#asr-mod")?.addEventListener("click", () => {
   if (overCard) asrSetMod(overCard, !isMod(overCard));
