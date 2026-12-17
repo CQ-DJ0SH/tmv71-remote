@@ -779,6 +779,9 @@ class CallsignService:
     # Measured 14.12.: its own overs score 0.70-0.84 against DM5RS, other
     # stations' overs stay below 0.6 against it.
     MOD_GUARD = 0.65
+    # profile-to-profile: DK1FAM / DB0TUD / DO2DLF, filled with net control's
+    # announcements, sat at 0.70-0.91 against it; honest neighbours mostly < 0.65
+    MOD_NEAR = 0.68
 
     def _mod_voice(self, call: str, vec) -> bool:
         """The over was labelled `call` from a HEARD callsign, but is the voice
@@ -2948,6 +2951,15 @@ async def asr_mods(req: AsrModsRequest) -> dict:
 async def asr_mark(req: AsrManualRequest) -> dict:
     """A hand-picked card labels the current (or the just-ended) over."""
     return callsign_svc.mark_manual(req.call)
+
+
+@app.get("/api/asr/speaker/{call}/near")
+async def asr_speaker_near(call: str) -> dict:
+    """Profiles that sound like this one — run when a card is flagged MOD: a
+    profile this close to net control most likely holds its announcements."""
+    call = call.upper()
+    return {"call": call, "known": call in callsign_svc._spk._prof,
+            "near": callsign_svc._spk.near(call, CallsignService.MOD_NEAR)}
 
 
 @app.delete("/api/asr/speaker/{call}")

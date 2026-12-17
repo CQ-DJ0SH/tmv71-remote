@@ -166,6 +166,18 @@ class SpeakerBook:
         self._save()
         return n
 
+    def near(self, call: str, minimum: float) -> list:
+        """Other profiles at least `minimum` alike to `call`'s, closest first."""
+        p = self._prof.get((call or "").upper())
+        if p is None:
+            return []
+        v = self._unit(p["v"])
+        out = [(round(float(np.dot(v, self._unit(q["v"]))), 3), c)
+               for c, q in self._prof.items()
+               if c != call.upper() and not q.get("jammer")]
+        return [{"call": c, "score": sc} for sc, c in sorted(out, reverse=True)
+                if sc >= minimum]
+
     def score(self, vec: list, call: str) -> float | None:
         """Cosine of this voiceprint against one profile, None if it has none."""
         p = self._prof.get((call or "").upper())

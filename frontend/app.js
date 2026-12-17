@@ -5116,8 +5116,33 @@ function asrModSync() {
          : call + " — mark as net control: talk time not counted, voice learned from hand picks only";
 }
 $("#asr-mod")?.addEventListener("click", () => {
-  if (overCard) asrSetMod(overCard, !isMod(overCard));
+  if (!overCard) return;
+  const on = !isMod(overCard);
+  asrSetMod(overCard, on);
+  if (on) asrModCheck(overCard.dataset.call);
 });
+// Flagging net control checks the voice profiles at once: one that sounds like
+// it was almost certainly learned from its announcements ("DK1FAM, bitte") and
+// keeps stealing its matches. Offered for deletion, never deleted unasked.
+async function asrModCheck(call) {
+  if (!call || !spkOn) return;
+  let r;
+  try { r = await api("GET", "/api/asr/speaker/" + encodeURIComponent(call) + "/near"); }
+  catch { return; }
+  if (!r.known) { toast(`MOD ${callDisp(call)}: no voice profile yet — click its card while it speaks`); return; }
+  if (!r.near.length) { toast(`MOD ${callDisp(call)}: no profile sounds like it`); return; }
+  const list = r.near.map(n => `${callDisp(n.call)} ${n.score.toFixed(2)}`).join(", ");
+  const ok = await confirmDialog(
+    `These profiles sound like net control ${callDisp(call)} and probably hold its `
+    + `announcements: ${list}. Delete them? They learn again when the stations speak.`,
+    { title: "Profiles like MOD", okText: "DELETE", danger: true });
+  if (!ok) return;
+  for (const n of r.near) {
+    try { reflectSpk(await api("DELETE", "/api/asr/speaker/" + encodeURIComponent(n.call))); }
+    catch (err) { toast("Voice profile: " + err.message, "err"); return; }
+  }
+  toast(`Deleted ${r.near.length} profile${r.near.length === 1 ? "" : "s"} like MOD ${callDisp(call)}`);
+}
 
 // Avatar: derived from the CALLSIGN, which is what tells two contacts apart.
 // The letters after the region digit are the distinguishing part (DL7AF -> AF),
