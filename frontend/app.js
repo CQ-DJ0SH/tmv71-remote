@@ -4365,8 +4365,9 @@ async function overVoiceReject(card) {
   // asked first: the profile is gone for good, and a slip on a green card has
   // already cost net control its voice once
   const ok = await confirmDialog(
-    `Wrong voice match? Releases ${callDisp(call)} and deletes its voice profile `
-    + `(${card.dataset.vprof || "?"} overs) — it learns again from scratch.`,
+    `Wrong voice match? Releases ${callDisp(call)} and deletes its voice profile`
+    + (card.dataset.vprof ? ` (${card.dataset.vprof} overs)` : "")
+    + ` — it learns again from scratch.`,
     { title: "Delete voice profile", okText: "DELETE", danger: true });
   if (!ok) return;
   overRelease(card);
