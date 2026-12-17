@@ -898,6 +898,10 @@ body.theme-light .asr-card .ac-count{color:#8a6510}
    sits in the panel head (MOD), because the card's bottom row has no room. */
 .asr-card.mod .ac-avatar{box-shadow:0 0 0 2px #9fb4c2aa}
 body.theme-light .asr-card.mod .ac-avatar{box-shadow:0 0 0 2px #7d8f9caa}
+/* ...and its callsign is amber instead of green, so net control stands out in
+   the tray at a glance (green = station, red ring = on air, dashed = by voice) */
+.asr-card.mod .ac-call{color:var(--amber)}
+body.theme-light .asr-card.mod .ac-call{color:#b06a00}
 
 /* callsign correction: the call itself is the edit target, so the card needs no
    extra button in a row that has no room for one */

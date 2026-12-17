@@ -5096,6 +5096,7 @@ function asrSetMod(card, on) {
   if (on) asrMods.add(call); else asrMods.delete(call);
   if (had !== on) asrModSave();      // building a card must not rewrite the list
   asrModSync();
+  asrRailSync(card);                 // the copy in the rail wears the colour too
   overTotalPaint();
   if (statsTimer) overStatsPaint();          // ranking is open -> reshuffle now
 }
