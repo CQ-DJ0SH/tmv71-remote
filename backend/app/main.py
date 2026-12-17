@@ -754,6 +754,12 @@ class CallsignService:
         last = self._spk_last
         if last and now - last[0] <= self.MANUAL_BACK_S:
             self._spk_last = None
+            # A click between overs is a guess about WHICH over it means: most
+            # often the station that was just called, clicked as it starts — so
+            # the over it lands on is the net control's announcement. That
+            # voice must not be filed under the station it called.
+            if not self._is_mod(call) and self._mod_voice(call, last[1]):
+                return {"call": call, "learned": "", "mod_voice": True}
             n = self._spk.enrol(call, last[1])
             self._seg_stat["manual"] += 1
             self._broadcast({"t": "asrvoice", "event": "enrol", "call": call,
