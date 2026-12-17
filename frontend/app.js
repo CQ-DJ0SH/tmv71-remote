@@ -5760,12 +5760,12 @@ function connectCallsignWS() {
       // history arrives oldest-first; each entry is inserted at the front, so
       // the newest ends up on top and repeat counts add up on the way
       (m.lines || []).forEach(l => asrLog(l, false));
-      // mark the most recent contact of the restored history, and point the
-      // timer (and with it MOD) at it, as a live sighting would
-      asrMoveMark(box?.firstElementChild?.classList.contains("asr-card")
-                  ? box.firstElementChild : null);
-      overFocus(box?.firstElementChild?.classList.contains("asr-card")
-                ? box.firstElementChild : null);
+      // nothing is marked after a reload: the newest card of the history is
+      // only the last station HEARD, not one on the air now, and marking it
+      // pointed the clock at a station that had long finished. The next
+      // sighting, voice match or click sets the mark as usual.
+      asrMoveMark(null);
+      overFocus(null);
       asrFillSlots();
       return;
     }
