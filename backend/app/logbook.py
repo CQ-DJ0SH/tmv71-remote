@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import ssl
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -380,6 +383,98 @@ class QrzProvider(LogProvider):
 
 # --- manager ----------------------------------------------------------------
 
+_ADIF_TAG = re.compile(r"<([A-Za-z0-9_]+):(\d+)(?::[A-Za-z])?>")
+_ADIF_KEEP = {"CALL": "call", "QSO_DATE": "date", "TIME_ON": "time", "BAND": "band",
+              "MODE": "mode", "SUBMODE": "submode", "FREQ": "freq", "NAME": "name",
+              "QTH": "qth", "GRIDSQUARE": "gridsquare", "RST_SENT": "rst_s",
+              "RST_RCVD": "rst_r", "COMMENT": "comment"}
+
+
+def parse_adif(text: str) -> list:
+    """The few fields the search shows, per record. ADIF values are length-
+    prefixed, so they are cut by length (a name may contain '<')."""
+    out, rec, i = [], {}, 0
+    up = text.upper()                     # once: the tags are case-insensitive
+    head = up.find("<EOH>")
+    if head >= 0:
+        i = head + 5
+    eor = up.find("<EOR>", i)
+    while True:
+        m = _ADIF_TAG.search(text, i)
+        if 0 <= eor < i:
+            eor = up.find("<EOR>", i)
+        if eor >= 0 and (not m or eor < m.start()):
+            if rec.get("call"):
+                out.append(rec)
+            rec, i = {}, eor + 5
+            continue
+        if not m:
+            break
+        n = int(m.group(2))
+        val = text[m.end():m.end() + n]
+        key = _ADIF_KEEP.get(m.group(1).upper())
+        if key:
+            rec[key] = val.strip()
+        i = m.end() + n
+    return out
+
+
+class LogCache:
+    """The station's whole Wavelog log, kept in memory for the callsign search.
+
+    Wavelog has no search endpoint; get_contacts_adif exports the log, and from
+    a known id onwards only what is new. So the first search loads everything
+    (~1 MB for 1200 QSOs), later ones top it up, and every FULL_S the whole log
+    is fetched again — that is what picks up QSOs edited or deleted in Wavelog."""
+
+    TOPUP_S = 30.0
+    FULL_S = 600.0
+
+    def __init__(self, wavelog: "WavelogProvider"):
+        self.wl = wavelog
+        self._qsos: list = []
+        self._last_id = 0
+        self._t_full = self._t_top = 0.0
+        self._src = ""
+        self._lock = threading.Lock()
+
+    def _fetch(self, from_id: int) -> tuple:
+        body, _ = self.wl._request(
+            "get_contacts_adif", {"key": self.wl.key, "station_id": self.wl.station_id,
+                                  "fetchfromid": from_id}, timeout=30.0)
+        if not isinstance(body, dict) or "adif" not in body:
+            msg = body.get("message") if isinstance(body, dict) else ""
+            raise LogError(f"Wavelog export: {msg or 'no ADIF returned'}")
+        return parse_adif(body.get("adif") or ""), int(body.get("lastfetchedid") or from_id)
+
+    def qsos(self) -> list:
+        if not self.wl.configured() or not self.wl.station_id:
+            raise LogError("Wavelog URL, key and station are needed for the search")
+        with self._lock:
+            now = time.monotonic()
+            src = f"{self.wl.url}|{self.wl.station_id}"
+            if src != self._src or now - self._t_full > self.FULL_S:
+                self._qsos, self._last_id = self._fetch(0)
+                self._src, self._t_full = src, now
+                self._t_top = now
+            elif now - self._t_top > self.TOPUP_S:
+                new, last = self._fetch(self._last_id)
+                if new:
+                    self._qsos.extend(new)
+                self._last_id = max(self._last_id, last)
+                self._t_top = now
+            return self._qsos
+
+    def search(self, q: str, limit: int = 100) -> dict:
+        q = "".join(c for c in (q or "").upper() if c.isalnum() or c == "/")
+        if len(q) < 2:
+            return {"q": q, "total": 0, "qsos": [], "log_size": 0}
+        allq = self.qsos()
+        hits = [r for r in allq if q in r.get("call", "").upper()]
+        hits.sort(key=lambda r: (r.get("date", ""), r.get("time", "")), reverse=True)
+        return {"q": q, "total": len(hits), "qsos": hits[:limit], "log_size": len(allq)}
+
+
 class LogBook:
     """Owns the providers, builds QSOs from live state, keeps a local recent log."""
 
@@ -389,6 +484,7 @@ class LogBook:
         self.qrz = QrzProvider(
             settings.qrz_api_key, settings.qrz_username, settings.qrz_password)
         self._recent = self._load_recent()
+        self.cache = LogCache(self.wavelog)
 
     # --- config ---
     def config(self) -> dict:

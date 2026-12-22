@@ -2403,6 +2403,15 @@ async def log_qso(req: LogQsoRequest) -> dict:
         raise HTTPException(502, str(e))
 
 
+@app.get("/api/log/search")
+async def log_search(q: str = "") -> dict:
+    """QSOs in the Wavelog log whose callsign contains `q`, newest first."""
+    try:
+        return await asyncio.to_thread(logbook.cache.search, q)
+    except LogError as e:
+        raise HTTPException(502, str(e))
+
+
 @app.get("/api/log/recent")
 async def log_recent() -> dict:
     # single statistics round-trip yields both reachability and the counts

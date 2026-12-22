@@ -2866,6 +2866,13 @@ body.theme-light .hrf-graph{border-color:var(--edge)}
   font-family:var(--font-ui); font-size:9px; letter-spacing:.22em;
   color:var(--text-dim); margin-bottom:6px}
 .log-recent-head .log-stats{margin-left:auto; letter-spacing:.04em}
+/* logbook search: typing replaces RECENT with the matches from Wavelog */
+.log-search{width:130px; font-family:var(--font-mono); font-size:11px; letter-spacing:.06em;
+  text-transform:uppercase; color:var(--text); background:transparent;
+  border:1px solid var(--edge); border-radius:5px; padding:2px 7px}
+.log-search::placeholder{font-family:var(--font-ui); font-size:9px; letter-spacing:.18em;
+  text-transform:none; color:var(--text-dim)}
+.log-search:focus{outline:none; border-color:var(--accent)}
 .log-clear-btn{font-family:var(--font-ui); font-size:9px; letter-spacing:.14em;
   color:var(--text-dim); background:transparent; border:1px solid var(--edge);
   border-radius:5px; padding:3px 9px; cursor:pointer; transition:.15s}

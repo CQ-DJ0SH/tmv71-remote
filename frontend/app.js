@@ -5915,6 +5915,7 @@ function renderLogRecent(data) {
     } else { lastEl.innerHTML = ""; lastEl.hidden = true; }
   }
   const list = $("#log-recent"); if (!list) return;
+  if (logSearchActive()) return;       // the list shows search hits right now
   if (!r.length) { list.innerHTML = '<p class="log-empty">No logged QSOs yet.</p>'; return; }
   list.innerHTML = r.map(e => {
     const t = String(e.ts || "").replace("T", " ").slice(5, 16);   // MM-DD HH:MM
@@ -5931,6 +5932,59 @@ function renderLogRecent(data) {
       `<button type="button" class="li-del" data-ts="${logEsc(e.ts || "")}" title="Delete this entry" aria-label="Delete">✕</button>` +
       `</div>`;
   }).join("");
+}
+
+// ---- logbook search ---------------------------------------------------------
+// Typing in SEARCH LOG swaps the RECENT list for the QSOs in the whole Wavelog
+// log whose callsign contains the text; clearing it brings RECENT back. The Pi
+// keeps the log in memory (first search ~1 s, then instant).
+const logSearchActive = () => ($("#log-search")?.value.trim().length || 0) >= 2;
+let logSearchT = 0, logSearchSeq = 0;
+function logSearchInput() {
+  clearTimeout(logSearchT);
+  const title = $("#log-list-title");
+  if (!logSearchActive()) {
+    if (title) title.textContent = "RECENT";
+    loadLogRecent();
+    return;
+  }
+  logSearchT = setTimeout(logSearchRun, 300);
+}
+async function logSearchRun() {
+  const q = $("#log-search").value.trim();
+  const seq = ++logSearchSeq;
+  const list = $("#log-recent"), title = $("#log-list-title");
+  if (title) title.textContent = "LOG …";
+  let r;
+  try { r = await api("GET", "/api/log/search?q=" + encodeURIComponent(q)); }
+  catch (e) {
+    if (seq !== logSearchSeq) return;
+    if (title) title.textContent = "LOG";
+    if (list) list.innerHTML = `<p class="log-empty">Search failed: ${logEsc(e.message)}</p>`;
+    return;
+  }
+  if (seq !== logSearchSeq || !logSearchActive()) return;   // typed on meanwhile
+  if (title) title.textContent = `LOG · ${r.total} QSO${r.total === 1 ? "" : "s"}`
+    + (r.total > r.qsos.length ? ` (newest ${r.qsos.length})` : "");
+  if (!list) return;
+  if (!r.qsos.length) {
+    list.innerHTML = `<p class="log-empty">No QSO with “${logEsc(r.q)}” in ${r.log_size} logged.</p>`;
+    return;
+  }
+  list.innerHTML = r.qsos.map(e => {
+    const d = e.date || "", t = e.time || "";
+    const when = d.length === 8 ? `${d.slice(2, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)} ${t.slice(0, 2)}:${t.slice(2, 4)}` : d;
+    const meta = [e.band, e.submode || e.mode, e.freq ? `${e.freq} MHz` : ""].filter(Boolean).join(" · ");
+    const extra = [e.qth, e.gridsquare, e.rst_s && `${e.rst_s}/${e.rst_r || ""}`, e.comment]
+      .filter(Boolean).join(" · ");
+    return `<div class="log-item">` +
+      `<span class="li-when"><span class="li-dt">${logEsc(when)}</span>${meta ? " · " + logEsc(meta) : ""}</span>` +
+      `<span class="li-extra" title="${logEsc(extra)}">${logEsc(extra)}</span>` +
+      `<span class="li-name">${logEsc(e.name || "")}</span>` +
+      `<span class="li-call">${logEsc(e.call)}</span>` +
+      `</div>`;
+  }).join("");
+  list.scrollTop = 0;
 }
 
 async function loadLogRecent() {
@@ -6084,6 +6138,10 @@ function bindLogbook() {
     if (btn) deleteLogEntry(btn.dataset.ts);
   });
   $("#log-clear")?.addEventListener("click", clearLogRecent);
+  $("#log-search")?.addEventListener("input", logSearchInput);
+  $("#log-search")?.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.target.value = ""; logSearchInput(); }
+  });
   // up/down buttons scroll the recent list (touch decks where direct scroll is
   // awkward); step ~80% of the visible height so rows aren't skipped
   const recList = $("#log-recent");
