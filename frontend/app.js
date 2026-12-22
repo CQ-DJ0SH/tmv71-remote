@@ -4466,17 +4466,21 @@ function overQuietCheck(db) {
   overIdle(began);
 }
 function overIdle(quietStart) {
-  // Only the repeater case: with a carrier that drops, overEdge() has already
-  // stopped the clock and the mark may stand as "last heard".
+  // Only the repeater case: a carrier that drops is handled in overEdge().
   if (!overBusy || !overRunning() || !overCard) return;
   // The clock stops as of the START of the pause, not now — three seconds of
   // silence are nobody's talk time.
   overAcc += Math.max(0, quietStart - overStart);
   overStart = 0;
   overSave();
+  overLetGo();
+}
+// The over is over (3 s pause, or BUSY fell): the pick and the mark go with it.
+function overLetGo() {
   overUnpin();
+  if (!overCard) return;
   // Announced by somebody else: keep the mark for the station that was called.
-  // The clock stays stopped until speech resumes (overQuietCheck).
+  // The clock stays stopped until speech resumes or the next carrier comes up.
   if (overSpeaker && overCard !== overSpeaker) { asrRailSync(overCard); return; }
   overCard.classList.remove("marked", "byvoice");
   // The copy in the margin has to let go with it. Nothing syncs a card again
@@ -4496,7 +4500,10 @@ function overEdge(busy) {
     overIdled = false;
     overBegin();
   }
-  else if (!busy && overBusy) overStop();
+  else if (!busy && overBusy) {                      // carrier gone: over ends
+    overStop();
+    overLetGo();     // used to stay as "last heard" — and looked like on the air
+  }
   overBusy = busy;
   overPaint();
 }
