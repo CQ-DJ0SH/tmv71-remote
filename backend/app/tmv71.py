@@ -416,23 +416,6 @@ class TMV71:
         self.set_band_mode(band, MR_MODE)
         self.transact(f"MR {band},{channel:03d}")
 
-    def memory_to_vfo(self, band: int, channel: int) -> ChannelData:
-        """Copy a memory channel into a band's VFO (M>VFO) and switch to it:
-        frequency, step, repeater shift and offset, tones and mode — so the VFO
-        works the repeater just like the channel did. An odd split (ME tx_freq)
-        has no VFO equivalent and is left out."""
-        mem = self.get_memory(channel)
-        if mem is None:
-            raise TMV71Error(f"memory {channel} is empty")
-        if self.get_band_mode(band) != VFO_MODE:
-            self.set_band_mode(band, VFO_MODE)
-        ch = self.get_vfo(band)
-        for f in ("rx_freq", "step", "shift", "reverse", "tone_on", "ctcss_on",
-                  "dcs_on", "tone_idx", "ctcss_idx", "dcs_idx", "offset", "mode"):
-            setattr(ch, f, getattr(mem, f))
-        self.set_vfo(ch)
-        return self.get_vfo(band)
-
     # -- memory channels ---------------------------------------------------
     def get_memory(self, channel: int) -> Optional[ChannelData]:
         """Return decoded memory channel, or None if the channel is empty."""
