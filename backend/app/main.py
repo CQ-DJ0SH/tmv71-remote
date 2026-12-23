@@ -758,6 +758,8 @@ class CallsignService:
             # often the station that was just called, clicked as it starts — so
             # the over it lands on is the net control's announcement. That
             # voice must not be filed under the station it called.
+            if self._is_relay(call):
+                return {"call": call, "learned": "", "relay": True}
             if not self._is_mod(call) and self._mod_voice(call, last[1]):
                 return {"call": call, "learned": "", "mod_voice": True}
             n = self._spk.enrol(call, last[1])
@@ -833,6 +835,13 @@ class CallsignService:
                     m["second"] or "-", m["second_score"])
             return True
         return False
+
+    @staticmethod
+    def _is_relay(call: str) -> bool:
+        """German automatic stations (repeaters, beacons, gateways) sign DB0,
+        DM0 or DO0. They have no voice of their own, so no profile is ever
+        learned under such a call — not even from a hand pick."""
+        return (call or "")[:3] in ("DB0", "DM0", "DO0")
 
     def set_mods(self, calls) -> dict:
         mods = sorted({"".join(ch for ch in (c or "").upper() if ch.isalnum())
@@ -1561,6 +1570,10 @@ class CallsignService:
         if call == speaker_id.JAMMER:        # JAMMER pressed during this over
             self._file_jammer(vec)   # in the loop: it broadcasts
             return
+        if call and self._is_relay(call):
+            # "hier über DB0BLO": whoever said it is not the repeater
+            self._seg_stat["relay"] = self._seg_stat.get("relay", 0) + 1
+            call = None
         if call and why != "manual" and self._mod_voice(call, vec):
             call = None              # net control announcing: match, don't learn
         if call and why != "manual" and await asyncio.to_thread(
