@@ -166,6 +166,21 @@ class SpeakerBook:
         self._save()
         return n
 
+    def count(self, call: str) -> int:
+        """Overs behind a profile, 0 if there is none."""
+        p = self._prof.get((call or "").upper())
+        return int(p.get("n", 1)) if p else 0
+
+    def replace(self, call: str, vecs: list) -> int:
+        """Start a profile over from these voiceprints (a young profile that
+        turned out to hold the wrong voice). Returns the new over count."""
+        call = (call or "").upper()
+        mean = self._unit(sum(self._unit(v) for v in vecs))
+        now = int(time.time())
+        self._prof[call] = {"v": mean.tolist(), "n": len(vecs), "ts": now, "first": now}
+        self._save()
+        return len(vecs)
+
     def near(self, call: str, minimum: float) -> list:
         """Other profiles at least `minimum` alike to `call`'s, closest first."""
         p = self._prof.get((call or "").upper())

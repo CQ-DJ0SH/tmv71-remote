@@ -383,7 +383,10 @@ class QrzProvider(LogProvider):
 
 # --- manager ----------------------------------------------------------------
 
-_ADIF_TAG = re.compile(r"<([A-Za-z0-9_]+):(\d+)(?::[A-Za-z])?>")
+# one pattern for field tags and the two markers, matched on the text as it is:
+# an upper-cased copy has other offsets ("ß".upper() is "SS"), which used to
+# shift every later record end and cost fields, then whole QSOs
+_ADIF_TAG = re.compile(r"<(?:(EOR|EOH)|([A-Za-z0-9_]+):(\d+)(?::[A-Za-z])?)>", re.I)
 _ADIF_KEEP = {"CALL": "call", "QSO_DATE": "date", "TIME_ON": "time", "BAND": "band",
               "MODE": "mode", "SUBMODE": "submode", "FREQ": "freq", "NAME": "name",
               "QTH": "qth", "GRIDSQUARE": "gridsquare", "RST_SENT": "rst_s",
@@ -392,29 +395,28 @@ _ADIF_KEEP = {"CALL": "call", "QSO_DATE": "date", "TIME_ON": "time", "BAND": "ba
 
 def parse_adif(text: str) -> list:
     """The few fields the search shows, per record. ADIF values are length-
-    prefixed, so they are cut by length (a name may contain '<')."""
+    prefixed (Wavelog counts characters), so they are cut by length — a name
+    may contain '<'."""
     out, rec, i = [], {}, 0
-    up = text.upper()                     # once: the tags are case-insensitive
-    head = up.find("<EOH>")
-    if head >= 0:
-        i = head + 5
-    eor = up.find("<EOR>", i)
     while True:
         m = _ADIF_TAG.search(text, i)
-        if 0 <= eor < i:
-            eor = up.find("<EOR>", i)
-        if eor >= 0 and (not m or eor < m.start()):
-            if rec.get("call"):
-                out.append(rec)
-            rec, i = {}, eor + 5
-            continue
         if not m:
             break
-        n = int(m.group(2))
-        val = text[m.end():m.end() + n]
-        key = _ADIF_KEEP.get(m.group(1).upper())
+        mark = m.group(1)
+        if mark:
+            if mark.upper() == "EOH":
+                rec = {}                  # whatever came before was the header
+            elif rec.get("call"):
+                out.append(rec)
+                rec = {}
+            else:
+                rec = {}
+            i = m.end()
+            continue
+        n = int(m.group(3))
+        key = _ADIF_KEEP.get(m.group(2).upper())
         if key:
-            rec[key] = val.strip()
+            rec[key] = text[m.end():m.end() + n].strip()
         i = m.end() + n
     return out
 
@@ -422,13 +424,21 @@ def parse_adif(text: str) -> list:
 class LogCache:
     """The station's whole Wavelog log, kept in memory for the callsign search.
 
-    Wavelog has no search endpoint; get_contacts_adif exports the log, and from
-    a known id onwards only what is new. So the first search loads everything
-    (~1 MB for 1200 QSOs), later ones top it up, and every FULL_S the whole log
-    is fetched again — that is what picks up QSOs edited or deleted in Wavelog."""
+    Wavelog has no search endpoint; get_contacts_adif exports the log in
+    batches by ascending id. The first search loads all of it (~1 MB for 1200
+    QSOs), later ones top it up from the last id, and every FULL_S the whole log
+    is fetched again — that is what picks up QSOs edited or deleted in Wavelog.
+
+    Wavelog being slow or down must cost the search nothing it already has: a
+    failed refresh is remembered for RETRY_S and the cached log is served
+    (flagged stale) meanwhile, and only one refresh runs at a time — a second
+    search that arrives during it answers from the cache instead of queueing."""
 
     TOPUP_S = 30.0
     FULL_S = 600.0
+    RETRY_S = 20.0
+    BATCH = 20000          # Wavelog's own default page size, sent explicitly
+    MAX_BATCHES = 50       # 1 000 000 QSOs: a stop, not a limit anyone meets
 
     def __init__(self, wavelog: "WavelogProvider"):
         self.wl = wavelog
@@ -436,43 +446,94 @@ class LogCache:
         self._last_id = 0
         self._t_full = self._t_top = 0.0
         self._src = ""
+        self._fail_until = 0.0
+        self._fail_msg = ""
         self._lock = threading.Lock()
 
-    def _fetch(self, from_id: int) -> tuple:
-        body, _ = self.wl._request(
-            "get_contacts_adif", {"key": self.wl.key, "station_id": self.wl.station_id,
-                                  "fetchfromid": from_id}, timeout=30.0)
-        if not isinstance(body, dict) or "adif" not in body:
-            msg = body.get("message") if isinstance(body, dict) else ""
-            raise LogError(f"Wavelog export: {msg or 'no ADIF returned'}")
-        return parse_adif(body.get("adif") or ""), int(body.get("lastfetchedid") or from_id)
+    def invalidate(self) -> None:
+        """A QSO was just logged: the next search tops up at once."""
+        self._t_top = 0.0
+        self._fail_until = 0.0
 
-    def qsos(self) -> list:
+    def _fetch(self, from_id: int, timeout: float) -> tuple:
+        """Everything after `from_id`, batch by batch."""
+        recs: list = []
+        for _ in range(self.MAX_BATCHES):
+            body, _st = self.wl._request(
+                "get_contacts_adif",
+                {"key": self.wl.key, "station_id": self.wl.station_id,
+                 "fetchfromid": from_id, "limit": self.BATCH}, timeout=timeout)
+            if not isinstance(body, dict) or "adif" not in body:
+                msg = ""
+                if isinstance(body, dict):      # Wavelog's errors say "reason"
+                    msg = body.get("reason") or body.get("message") or ""
+                raise LogError(f"Wavelog export: {msg or 'no ADIF returned'}")
+            part = parse_adif(body.get("adif") or "")
+            last = int(body.get("lastfetchedid") or from_id)
+            recs.extend(part)
+            n = int(body.get("exported_qsos") or len(part))
+            if n < self.BATCH or last <= from_id:
+                return recs, max(last, from_id)
+            from_id = last
+        return recs, from_id
+
+    def _refresh(self, now: float) -> None:
+        src = f"{self.wl.url}|{self.wl.station_id}"
+        if src != self._src:                       # another log: nothing cached counts
+            self._qsos, self._last_id, self._src = [], 0, ""
+            self._t_full = self._t_top = 0.0
+        if not self._src or now - self._t_full > self.FULL_S:
+            had = bool(self._src)
+            qsos, last = self._fetch(0, 10.0 if had else 25.0)
+            self._qsos, self._last_id = qsos, last
+            self._src, self._t_full, self._t_top = src, now, now
+        elif now - self._t_top > self.TOPUP_S:
+            new, last = self._fetch(self._last_id, 8.0)
+            if new:
+                self._qsos = self._qsos + new      # a new list: readers keep theirs
+            self._last_id = max(self._last_id, last)
+            self._t_top = now
+
+    def qsos(self) -> tuple:
+        """(log, stale). Raises LogError only when there is no log to serve."""
         if not self.wl.configured() or not self.wl.station_id:
             raise LogError("Wavelog URL, key and station are needed for the search")
-        with self._lock:
+        src = f"{self.wl.url}|{self.wl.station_id}"
+        have = self._src == src
+        # someone else is refreshing: answer from what is there, do not queue
+        if not self._lock.acquire(blocking=not have):
+            return self._qsos, True
+        try:
             now = time.monotonic()
-            src = f"{self.wl.url}|{self.wl.station_id}"
-            if src != self._src or now - self._t_full > self.FULL_S:
-                self._qsos, self._last_id = self._fetch(0)
-                self._src, self._t_full = src, now
-                self._t_top = now
-            elif now - self._t_top > self.TOPUP_S:
-                new, last = self._fetch(self._last_id)
-                if new:
-                    self._qsos.extend(new)
-                self._last_id = max(self._last_id, last)
-                self._t_top = now
-            return self._qsos
+            if now < self._fail_until:
+                if self._src == src:
+                    return self._qsos, True
+                raise LogError(self._fail_msg)
+            try:
+                self._refresh(now)
+            except Exception as e:  # noqa: BLE001 - network, HTTP, a bad body
+                self._fail_until = time.monotonic() + self.RETRY_S
+                self._fail_msg = str(e) or "Wavelog not reachable"
+                if self._src == src:
+                    return self._qsos, True
+                raise LogError(self._fail_msg)
+            return self._qsos, False
+        finally:
+            self._lock.release()
+
+    @staticmethod
+    def clean(q: str) -> str:
+        return "".join(c for c in (q or "").upper() if c.isalnum() or c == "/")
 
     def search(self, q: str, limit: int = 100) -> dict:
-        q = "".join(c for c in (q or "").upper() if c.isalnum() or c == "/")
+        q = self.clean(q)
         if len(q) < 2:
-            return {"q": q, "total": 0, "qsos": [], "log_size": 0}
-        allq = self.qsos()
+            return {"q": q, "short": True, "total": 0, "qsos": [], "log_size": 0}
+        allq, stale = self.qsos()
         hits = [r for r in allq if q in r.get("call", "").upper()]
         hits.sort(key=lambda r: (r.get("date", ""), r.get("time", "")), reverse=True)
-        return {"q": q, "total": len(hits), "qsos": hits[:limit], "log_size": len(allq)}
+        return {"q": q, "total": len(hits), "qsos": hits[:limit],
+                "log_size": len(allq), "stale": stale}
 
 
 class LogBook:
@@ -645,6 +706,8 @@ class LogBook:
         self._recent = self._recent[:_RECENT_MAX]
         self._save_recent()
         ok = any(v.get("ok") for v in targets.values())
+        if ok:
+            self.cache.invalidate()       # the search finds this QSO at once
         return {"ok": ok, "entry": entry, "targets": targets}
 
 

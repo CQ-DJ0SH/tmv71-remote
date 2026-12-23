@@ -4399,15 +4399,46 @@ function overFocus(card, byVoice = false) {
   if (byVoice && overPin) return;
   if (overCard === card) return;
   const ran = overRunning();
+  // The over has been running with no card on it (the mark is released when an
+  // over ends, so every over starts that way until someone is identified).
+  // That stretch is somebody's talk time: the speaker's, if the over has one
+  // and this card is only being announced; otherwise this card's own — the
+  // station said its call late, the over was still its from the start.
+  const orphan = (!overCard && ran) ? overStart : 0;
   overStop();                        // bank what the old card had
   overCard = card;
   overAcc = Number(card?.dataset.durMs) || 0;
+  let from = Date.now();
+  const announced = overSpeaker && overSpeaker !== card && overSpeaker.isConnected;
+  if (orphan && card) {
+    if (announced) overCredit(overSpeaker, from - orphan);
+    else from = orphan;
+  } else if (card && overLate && from - overLate.at < OVER_LATE_MS) {
+    // the recogniser commits a call a moment AFTER the over ended: that over
+    // ran without a card to the end, and its time is handed out here
+    overCredit(announced ? overSpeaker : card, overLate.ms);
+    if (!announced) overAcc = Number(card.dataset.durMs) || 0;
+  }
+  overLate = null;
   // The clock has to follow the mark while the over is still on air. Without
   // this it stopped at the very moment the callsign was recognised and stayed
   // stopped: overStop() clears overStart, and the only thing that sets it again
   // is the RISING edge of BUSY — which is long past by then.
-  if (card && (ran || overBusy)) overStart = Date.now();
+  if (card && (ran || overBusy)) overStart = from;
   asrModSync();                      // MOD in the head reflects the focused card
+}
+// an over that ended with no card on it: how long it ran, and when it ended
+let overLate = null;
+const OVER_LATE_MS = 4000;
+// add talk time to a card that is not the focused one
+function overCredit(card, ms) {
+  if (!card || !(ms > 0)) return;
+  const total = (Number(card.dataset.durMs) || 0) + ms;
+  card.dataset.durMs = String(Math.round(total));
+  durSet(card, total);
+  overTimerStore(card.dataset.call, total);
+  asrRailSync(card);
+  overTotalPaint();
 }
 // Through a repeater BUSY stays up for the whole round, so the falling edge that
 // would end an over never comes: the clock keeps counting the dead carrier onto
@@ -4454,8 +4485,9 @@ function overQuietCheck(db) {
     if (overIdled) {                 // speech after the pause: the next over
       overIdled = false;
       overBegin();
-      // a card carried across the pause starts counting now, on its own voice
-      if (overCard && overBusy && !overRunning()) { overStart = now; overPaint(); }
+      // the clock runs from the first word again — on the card carried across
+      // the pause, or on nobody yet (overFocus hands that stretch out later)
+      if (overBusy && !overRunning()) { overStart = now; overPaint(); }
     }
     return;
   }
@@ -4468,7 +4500,12 @@ function overQuietCheck(db) {
 }
 function overIdle(quietStart) {
   // Only the repeater case: a carrier that drops is handled in overEdge().
-  if (!overBusy || !overRunning() || !overCard) return;
+  if (!overBusy || !overRunning()) return;
+  if (!overCard) {                 // nobody identified yet: keep it for a late call
+    overLate = { ms: Math.max(0, quietStart - overStart), at: Date.now() };
+    overStart = 0;
+    return;
+  }
   // The clock stops as of the START of the pause, not now — three seconds of
   // silence are nobody's talk time.
   overAcc += Math.max(0, quietStart - overStart);
@@ -4502,6 +4539,7 @@ function overEdge(busy) {
     overBegin();
   }
   else if (!busy && overBusy) {                      // carrier gone: over ends
+    if (!overCard && overStart) overLate = { ms: Date.now() - overStart, at: Date.now() };
     overStop();
     overLetGo();     // used to stay as "last heard" — and looked like on the air
   }
@@ -4835,6 +4873,9 @@ function spkListPaint(k) {
         + ` · skipped: too short ${g.short}, brief ${g.brief || 0},`
         + ` early mention ${g.early || 0}, two callsigns ${g.multi},`
         + ` unlisted ${g.void || 0}`
+        + ` · refused: voice of a known station ${g.known || 0},`
+        + ` unlike its profile ${g.foreign || 0}, net control ${(g.modvoice || 0) + (g.mod || 0)},`
+        + ` repeater call ${g.relay || 0} · profiles started over ${g.restart || 0}`
         + ` · without a callsign ${g.nocall} · of those matched ${g.accept}`
         + ` · during the over: ${g.live || 0} checked, ${g.liveok || 0} matched`
       : "no overs evaluated yet";
@@ -5763,7 +5804,16 @@ function connectCallsignWS() {
       return;
     }
     if (m.t === "asrloghist") {
-      const box = $("#asr-log"); if (box) box.textContent = "";
+      const box = $("#asr-log");
+      // This also arrives on every RECONNECT, in the middle of an over. The
+      // cards are rebuilt from scratch, so whatever pointed at the old objects
+      // (mark, clock, speaker, hold) is carried over by callsign below.
+      const was = {
+        card: overCard?.dataset.call, speaker: overSpeaker?.dataset.call,
+        voice: !!overCard?.classList.contains("byvoice"),
+        pinned: document.querySelector("#asr-log .asr-card.pinned")?.dataset.call,
+      };
+      if (box) box.textContent = "";
       asrCards.clear();                              // rebuild the card set
       // history arrives oldest-first; each entry is inserted at the front, so
       // the newest ends up on top and repeat counts add up on the way
@@ -5772,8 +5822,20 @@ function connectCallsignWS() {
       // only the last station HEARD, not one on the air now, and marking it
       // pointed the clock at a station that had long finished. The next
       // sighting, voice match or click sets the mark as usual.
-      asrMoveMark(null);
-      overFocus(null);
+      const again = was.card ? asrCards.get(was.card) : null;
+      overSpeaker = (was.speaker && asrCards.get(was.speaker)) || null;
+      if (again) {
+        // same station, new card object: the clock keeps running untouched
+        overCard = again;
+        asrMoveMark(again, was.voice);
+        asrModSync();
+        if (overPin && was.pinned === was.card) again.classList.add("pinned");
+        else overUnpin();
+      } else {
+        overPin = false;                 // the held card is gone with the rest
+        asrMoveMark(null);
+        if (overCard) overForget();      // its card no longer exists
+      }
       asrFillSlots();
       return;
     }
@@ -5939,10 +6001,13 @@ function renderLogRecent(data) {
 // Typing in SEARCH LOG swaps the RECENT list for the QSOs in the whole Wavelog
 // log whose callsign contains the text; clearing it brings RECENT back. The Pi
 // keeps the log in memory (first search ~1 s, then instant).
-const logSearchActive = () => ($("#log-search")?.value.trim().length || 0) >= 2;
+// the same filter as the backend, so "D-" is one character here as well
+const logSearchQ = () => ($("#log-search")?.value || "").toUpperCase().replace(/[^A-Z0-9/]/g, "");
+const logSearchActive = () => logSearchQ().length >= 2;
 let logSearchT = 0, logSearchSeq = 0;
 function logSearchInput() {
   clearTimeout(logSearchT);
+  logSearchSeq++;          // every keystroke outdates the answers still on the way
   const title = $("#log-list-title");
   if (!logSearchActive()) {
     if (title) title.textContent = "RECENT";
@@ -5952,21 +6017,22 @@ function logSearchInput() {
   logSearchT = setTimeout(logSearchRun, 300);
 }
 async function logSearchRun() {
-  const q = $("#log-search").value.trim();
-  const seq = ++logSearchSeq;
+  const q = logSearchQ();
+  const seq = logSearchSeq;
   const list = $("#log-recent"), title = $("#log-list-title");
   if (title) title.textContent = "LOG …";
   let r;
   try { r = await api("GET", "/api/log/search?q=" + encodeURIComponent(q)); }
   catch (e) {
-    if (seq !== logSearchSeq) return;
+    if (seq !== logSearchSeq || !logSearchActive()) return;
     if (title) title.textContent = "LOG";
     if (list) list.innerHTML = `<p class="log-empty">Search failed: ${logEsc(e.message)}</p>`;
     return;
   }
   if (seq !== logSearchSeq || !logSearchActive()) return;   // typed on meanwhile
   if (title) title.textContent = `LOG · ${r.total} QSO${r.total === 1 ? "" : "s"}`
-    + (r.total > r.qsos.length ? ` (newest ${r.qsos.length})` : "");
+    + (r.total > r.qsos.length ? ` (newest ${r.qsos.length})` : "")
+    + (r.stale ? " · cached log" : "");
   if (!list) return;
   if (!r.qsos.length) {
     list.innerHTML = `<p class="log-empty">No QSO with “${logEsc(r.q)}” in ${r.log_size} logged.</p>`;

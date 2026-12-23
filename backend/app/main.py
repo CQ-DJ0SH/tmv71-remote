@@ -5,6 +5,7 @@ Serves the built SPA frontend from ``settings.frontend_dir`` at "/" when present
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import glob
 import json
 import gc
@@ -670,6 +671,7 @@ class CallsignService:
         self._seg_lev: list = []      # recent frame levels (noise floor)
         self._seg_thr = self.SPEECH_DB
         self._marks: list = []        # (ts, call, by_hand) labels for the over
+        self._challenge: dict = {}    # call -> voiceprint contradicting a young profile
         # Why so few voices get learned is the first question the panel raises,
         # so the segmenter counts what it did with each over instead of leaving
         # it to guesswork.
@@ -744,6 +746,10 @@ class CallsignService:
         call = "".join(c for c in (call or "").upper() if c.isalnum())
         if len(call) < 3 or not settings.spk_enabled or not self._spk.available:
             return {"call": call, "learned": ""}
+        if self._is_relay(call):
+            # a repeater has no voice: the pick labels nothing, and it must not
+            # use up the voiceprint a correct click may still claim
+            return {"call": call, "learned": "", "relay": True}
         now = time.monotonic()
         if self._seg:                       # an over is in progress
             # flagged as picked by hand: the enrolment rule weighs a heard
@@ -758,10 +764,11 @@ class CallsignService:
             # often the station that was just called, clicked as it starts — so
             # the over it lands on is the net control's announcement. That
             # voice must not be filed under the station it called.
-            if self._is_relay(call):
-                return {"call": call, "learned": "", "relay": True}
             if not self._is_mod(call) and self._mod_voice(call, last[1]):
                 return {"call": call, "learned": "", "mod_voice": True}
+            # ...nor any other known station's (or a voice unlike the profile)
+            if self._label_doubt(call, last[1]):
+                return {"call": call, "learned": "", "doubt": True}
             n = self._spk.enrol(call, last[1])
             self._seg_stat["manual"] += 1
             self._broadcast({"t": "asrvoice", "event": "enrol", "call": call,
@@ -803,38 +810,67 @@ class CallsignService:
                 return True
         return False
 
-    # Guards for a label that came from a HEARD callsign (a hand pick during
-    # the over is exempt). Measured 9.-22.12.: a station against its own
-    # profile scores 0.57-0.84, a foreign voice mostly below 0.60.
+    # Guards for a label that came from a HEARD callsign, or from a click made
+    # after the over (a hand pick DURING the over is exempt). Measured
+    # 9.-22.12.: a station against its own profile scores 0.57-0.84, a foreign
+    # voice mostly below 0.60.
     OWN_MIN = 0.50       # below this the over is not the profile's voice
-    KNOWN_MIN = 0.70     # at/above this (and clear of the runner-up) it is someone known
+    KNOWN_MIN = 0.70     # at/above this (and clear of the rest) it is someone known
+    YOUNG_N = 2          # a profile this small may still be the wrong voice
+    AGREE_MIN = 0.60     # two contradicting overs this alike are one voice
 
     def _label_doubt(self, call: str, vec) -> bool:
         """Does the voice contradict the callsign the over was labelled with?
+        True means: do not learn it (the over is only matched).
 
-        - the call HAS a profile and this voice is nothing like it: learning it
-          would bend a good profile towards whoever named the station;
-        - the call has NO profile and the voice is confidently someone already
-          known: that station (usually net control) was announcing the call,
-          and a new profile here would sit right on top of the existing one.
-        Either way nothing is learned; the over is only matched."""
+        - The voice is confidently ANOTHER known station (>= KNOWN_MIN and
+          clear of the labelled call's own score): that station named the call.
+          Checked whether or not the call has a profile — two profiles that
+          are somewhat alike would otherwise be learned into each other.
+        - The call has a profile and the voice is nothing like it (< OWN_MIN).
+          An established profile refuses it. A YOUNG one (<= YOUNG_N overs) may
+          itself be the wrong voice — its first over was perhaps an announcer's
+          — so the contradicting voiceprint is kept, and when a second one
+          agrees with it the profile is started over from those two."""
         lg = logging.getLogger("tmv71")
         own = self._spk.score(vec, call)
-        if own is not None:
-            if own >= self.OWN_MIN:
-                return False
+        m = self._spk.match(vec, self.KNOWN_MIN, settings.spk_margin)
+        best, other = m["call"], m["score"]
+        if best == call:                       # best is the call itself: runner-up
+            best, other = m["second"], m["second_score"]
+        if best and other >= self.KNOWN_MIN and \
+                other - (own or 0.0) >= settings.spk_margin:
+            self._seg_stat["known"] = self._seg_stat.get("known", 0) + 1
+            lg.info("voice: over labelled %s is the voice of %s (%.3f, own %s) - "
+                    "not learned", call, best, other,
+                    "none" if own is None else f"{own:.3f}")
+            return True
+        if own is None or own >= self.OWN_MIN:
+            self._challenge.pop(call, None)    # the profile holds
+            return False
+        if self._spk.count(call) > self.YOUNG_N:
             self._seg_stat["foreign"] = self._seg_stat.get("foreign", 0) + 1
             lg.info("voice: over labelled %s does not sound like its profile "
                     "(%.3f) - not learned", call, own)
             return True
-        m = self._spk.match(vec, self.KNOWN_MIN, settings.spk_margin)
-        if m["accept"] and m["call"] != call:
-            self._seg_stat["known"] = self._seg_stat.get("known", 0) + 1
-            lg.info("voice: over labelled %s is the voice of %s (%.3f, next %s "
-                    "%.3f) - no new profile", call, m["call"], m["score"],
-                    m["second"] or "-", m["second_score"])
-            return True
-        return False
+        prev = self._challenge.get(call)
+        agree = float(np.dot(speaker_id.SpeakerBook._unit(prev),
+                             speaker_id.SpeakerBook._unit(vec))) if prev else 0.0
+        if prev and agree >= self.AGREE_MIN:
+            self._challenge.pop(call, None)
+            n = self._spk.replace(call, [prev, vec])
+            self._seg_stat["restart"] = self._seg_stat.get("restart", 0) + 1
+            lg.info("voice: profile %s started over - two overs agree (%.3f) and "
+                    "contradict it (%.3f)", call, agree, own)
+            self._broadcast({"t": "asrvoice", "event": "enrol", "call": call,
+                             "n": n, "dur": 0,
+                             "profiles": self._spk.stats()["profiles"]})
+            return True                        # already filed by replace()
+        self._challenge[call] = vec
+        self._seg_stat["foreign"] = self._seg_stat.get("foreign", 0) + 1
+        lg.info("voice: over labelled %s does not sound like its young profile "
+                "(%.3f) - kept as a challenger", call, own)
+        return True
 
     @staticmethod
     def _is_relay(call: str) -> bool:
@@ -982,6 +1018,7 @@ class CallsignService:
         """Drop one voice profile — for a station whose profile went bad (an
         over with two voices in it, a mis-heard call enrolled under it)."""
         ok = self._spk.forget(call)
+        self._challenge.pop((call or "").upper(), None)
         # a label still waiting for this over must not enrol it straight back
         self._marks = [m for m in self._marks if m[1] != call]
         logging.getLogger("tmv71").info("voice profile %s deleted%s", call,
@@ -992,6 +1029,7 @@ class CallsignService:
 
     def spk_clear(self) -> dict:
         n = self._spk.clear_voices()
+        self._challenge.clear()
         self._spk_last = None
         self._broadcast({"t": "status", **self.status()})
         return {"removed": n, **self.spk_status()}
@@ -1278,7 +1316,11 @@ class CallsignService:
         self._seen[new] = self._seen.pop(old, time.monotonic())
         self._recent = [(t, new if c == old else c) for (t, c) in self._recent]
         self._marks = [(t, new if c == old else c, h) for (t, c, h) in self._marks]
-        self._spk.rename(old, new)
+        if self._is_relay(new):
+            self._spk.forget(old)      # no profile ever sits under a repeater call
+        else:
+            self._spk.rename(old, new)
+        self._challenge.pop(old, None)
         self._broadcast({"t": "asrrename", "old": old, "new": new,
                          "name": info.get("name", ""), "city": info.get("city", ""),
                          "zip": info.get("zip", ""),
@@ -1542,10 +1584,19 @@ class CallsignService:
         # start 0.6 s after this one closed), and a call counted twice would file
         # the next speaker's voice under this speaker's callsign
         self._marks = [m for m in self._marks if not mine(m)]
+        # a repeater named in the over is not a speaker: "DL1ABC über DB0BLO"
+        # must label the over DL1ABC, not be thrown away for its last call
+        relays = sum(1 for m in win if self._is_relay(m[1]))
+        if relays:
+            self._seg_stat["relay"] = self._seg_stat.get("relay", 0) + relays
+            win = [m for m in win if not self._is_relay(m[1])]
         call, why = self._enrol_label(
             win, t0, t1, speech, callsign_asr.normalize_call(settings.callsign),
             self._calls)
-        self._seg_stat[why] = self._seg_stat.get(why, 0) + 1
+        # "enrol"/"order"/"manual" are counted when the over was really
+        # learned (below) — a label a guard then refuses is not "learned"
+        if not call:
+            self._seg_stat[why] = self._seg_stat.get(why, 0) + 1
         if not call and why in ("multi", "brief"):
             return          # labelled well enough for the card, not for a profile
         if self._is_mod(call) and why != "manual":
@@ -1570,16 +1621,13 @@ class CallsignService:
         if call == speaker_id.JAMMER:        # JAMMER pressed during this over
             self._file_jammer(vec)   # in the loop: it broadcasts
             return
-        if call and self._is_relay(call):
-            # "hier über DB0BLO": whoever said it is not the repeater
-            self._seg_stat["relay"] = self._seg_stat.get("relay", 0) + 1
-            call = None
         if call and why != "manual" and self._mod_voice(call, vec):
             call = None              # net control announcing: match, don't learn
         if call and why != "manual" and await asyncio.to_thread(
                 self._label_doubt, call, vec):
             call = None              # the voice contradicts the label
         if call:
+            self._seg_stat[why] = self._seg_stat.get(why, 0) + 1
             n = await asyncio.to_thread(self._spk.enrol, call, vec)
             # the panel shows the number of learned voices, so every change to
             # the profile set carries the new count with it
@@ -2452,11 +2500,17 @@ async def log_qso(req: LogQsoRequest) -> dict:
         raise HTTPException(502, str(e))
 
 
+_log_search_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="logsearch")
+
+
 @app.get("/api/log/search")
 async def log_search(q: str = "") -> dict:
     """QSOs in the Wavelog log whose callsign contains `q`, newest first."""
+    # on its own two threads: a Wavelog that hangs must never take the shared
+    # worker pool (status polling, tuning, PTT) down with it
     try:
-        return await asyncio.to_thread(logbook.cache.search, q)
+        return await asyncio.get_running_loop().run_in_executor(
+            _log_search_pool, logbook.cache.search, q)
     except LogError as e:
         raise HTTPException(502, str(e))
 
