@@ -216,14 +216,14 @@ function renderBand(b) {
   // while the shuttle tunes, the display shows its target, not the lagging radio
   if (Date.now() >= shLive[i].until) showFreq(i, b.rx_freq);
 
-  // mirror the live receive frequency into the tuner digits unless the user is
-  // editing; a repeater memory names its transmit side in the tooltip
+  // mirror the live frequency into the tuner digits unless the user is editing;
+  // on a repeater memory that is its input (see spinShownHz)
   const shown = spinShownHz(b);
   if (!dirty[i]) { editHz[i] = shown; setSpinner(i, shown); }
   const sp = document.getElementById(`spin-${i}`);
   if (sp) {
     const tx = txShiftHz(b) != null;
-    sp.title = tx ? `Receive frequency — this memory transmits on ${fmtMHz(txShiftHz(b))} (${b.shift === 1 ? "+" : "−"}${(b.offset / 1e6).toFixed(3)} MHz). A frequency applied here is received as typed, on the VFO.` : "";
+    sp.title = tx ? `Repeater input ${fmtMHz(txShiftHz(b))} (output ${fmtMHz(b.rx_freq)} ${b.shift === 1 ? "+" : "−"} ${(b.offset / 1e6).toFixed(3)} MHz) — ✓ tunes the VFO to the input` : "";
   }
 
   $(`#step-${i}`).textContent = b.step_hz ? `${(b.step_hz / 1000).toString()} kHz` : "";
@@ -759,11 +759,12 @@ function txShiftHz(b) {
   if (!b || b.mode !== 1 || !b.shift || !b.offset || !b.rx_freq) return null;
   return b.shift === 1 ? b.rx_freq + b.offset : b.rx_freq - b.offset;
 }
-// The spinner shows and sets the RECEIVE frequency, always. It used to show a
-// shifted memory's transmit side and add the offset back on apply — but apply
-// moves the band to the VFO, which keeps its own shift, so 145.000 typed on
-// DB0SP2 came out as 145.600 (or worse). What is typed is what is received.
-const spinShownHz = b => b?.rx_freq || 0;
+// On a repeater memory the spinner holds the repeater's INPUT (where the users
+// transmit, DB0SP2: 145.000), ready to go: one click on ✓ puts the VFO there to
+// listen to the input directly. Whatever the spinner shows is applied exactly
+// as shown — there is no conversion back to the output any more (that added the
+// offset a second time on the VFO). Otherwise it shows the receive frequency.
+const spinShownHz = b => txShiftHz(b) ?? (b?.rx_freq || 0);
 function bump(band, idx, dir) {
   if (editHz[band] == null) editHz[band] = spinShownHz(last?.bands?.[band]);
   // each digit rolls over on its own (9 → 0 up, 0 → 9 down) without carrying
