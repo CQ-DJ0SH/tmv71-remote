@@ -801,6 +801,39 @@ class CallsignService:
                 return True
         return False
 
+    # Guards for a label that came from a HEARD callsign (a hand pick during
+    # the over is exempt). Measured 9.-22.12.: a station against its own
+    # profile scores 0.57-0.84, a foreign voice mostly below 0.60.
+    OWN_MIN = 0.50       # below this the over is not the profile's voice
+    KNOWN_MIN = 0.70     # at/above this (and clear of the runner-up) it is someone known
+
+    def _label_doubt(self, call: str, vec) -> bool:
+        """Does the voice contradict the callsign the over was labelled with?
+
+        - the call HAS a profile and this voice is nothing like it: learning it
+          would bend a good profile towards whoever named the station;
+        - the call has NO profile and the voice is confidently someone already
+          known: that station (usually net control) was announcing the call,
+          and a new profile here would sit right on top of the existing one.
+        Either way nothing is learned; the over is only matched."""
+        lg = logging.getLogger("tmv71")
+        own = self._spk.score(vec, call)
+        if own is not None:
+            if own >= self.OWN_MIN:
+                return False
+            self._seg_stat["foreign"] = self._seg_stat.get("foreign", 0) + 1
+            lg.info("voice: over labelled %s does not sound like its profile "
+                    "(%.3f) - not learned", call, own)
+            return True
+        m = self._spk.match(vec, self.KNOWN_MIN, settings.spk_margin)
+        if m["accept"] and m["call"] != call:
+            self._seg_stat["known"] = self._seg_stat.get("known", 0) + 1
+            lg.info("voice: over labelled %s is the voice of %s (%.3f, next %s "
+                    "%.3f) - no new profile", call, m["call"], m["score"],
+                    m["second"] or "-", m["second_score"])
+            return True
+        return False
+
     def set_mods(self, calls) -> dict:
         mods = sorted({"".join(ch for ch in (c or "").upper() if ch.isalnum())
                        for c in calls} - {""})
@@ -1530,6 +1563,9 @@ class CallsignService:
             return
         if call and why != "manual" and self._mod_voice(call, vec):
             call = None              # net control announcing: match, don't learn
+        if call and why != "manual" and await asyncio.to_thread(
+                self._label_doubt, call, vec):
+            call = None              # the voice contradicts the label
         if call:
             n = await asyncio.to_thread(self._spk.enrol, call, vec)
             # the panel shows the number of learned voices, so every change to
