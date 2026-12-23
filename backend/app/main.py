@@ -2178,6 +2178,16 @@ async def recall_memory(req: RecallRequest) -> RadioStatus:
     return service.status
 
 
+@app.post("/api/memory-to-vfo", response_model=RadioStatus)
+async def memory_to_vfo(req: RecallRequest) -> RadioStatus:
+    """Quick memory key: the channel goes into the VFO, not memory mode."""
+    try:
+        await service.memory_to_vfo(req.band, req.channel)
+    except TMV71Error as e:
+        raise HTTPException(400, str(e))
+    return service.status
+
+
 @app.post("/api/airband", response_model=RadioStatus)
 async def toggle_airband() -> RadioStatus:
     await service.toggle_airband_a()

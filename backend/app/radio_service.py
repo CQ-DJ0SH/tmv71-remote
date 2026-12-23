@@ -407,6 +407,10 @@ class RadioService:
         await asyncio.to_thread(self.radio.recall_memory, band, channel)
         await self.refresh()
 
+    async def memory_to_vfo(self, band: int, channel: int) -> None:
+        await asyncio.to_thread(self.radio.memory_to_vfo, band, channel)
+        await self.refresh()
+
     # -- air band (Band A) -------------------------------------------------
     async def toggle_airband_a(self) -> bool:
         """Toggle Band A between the air band and 2 m.

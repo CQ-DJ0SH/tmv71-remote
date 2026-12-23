@@ -2590,11 +2590,22 @@ function bindQuickKeys() {
   for (let n = 0; n < QMEM_COUNT; n++) {
     const m = document.createElement("button");
     m.className = "qbtn qmem empty"; m.dataset.ch = n; m.textContent = "M" + n;
-    m.title = `Recall memory ${n} to the CTRL band`;
+    m.title = `Memory ${n} into the VFO of the CTRL band`;
     m.addEventListener("click", async () => {
       const ch = memBase + n;
       const band = memBase ? 0 : (last?.control_band ?? 0);  // air-band presets → Band A
-      try { await api("POST", "/api/recall", { band, channel: ch }); toast(`Memory ${ch} → Band ${band ? "B" : "A"}`, "ok"); }
+      // One click puts the channel into the VFO (frequency, shift, tones), so
+      // the frequency entry shows it and can be tuned from there at once. The
+      // air band stays a memory recall: the VFO cannot be tuned there over CAT.
+      const ep = memBase ? "/api/recall" : "/api/memory-to-vfo";
+      markDirty(band, false);                  // the entry follows the new VFO
+      try {
+        const st = await api("POST", ep, { band, channel: ch });
+        const bb = st?.bands?.find(x => x.band === band);
+        qmemVfo = memBase ? null : { band, ch, hz: bb?.rx_freq };
+        highlightActiveMem(st);
+        toast(memBase ? `Memory ${ch} → Band A` : `M${ch} → VFO ${band ? "B" : "A"}`, "ok");
+      }
       catch (e) { toast("M" + ch + ": " + e.message, "err"); }
     });
     (n < QMEM_LEFT ? mem : (mem2 || mem)).appendChild(m);
@@ -2620,9 +2631,14 @@ function bindQuickKeys() {
 // Make the quick-memory key whose channel is loaded on the active CTRL VFO glow.
 // Only the control band counts (mode === 1 → memory_channel); match it against
 // the visible bank (memBase+0 … memBase+9).
+// the key copied into the VFO last: it stays lit while the VFO is still on
+// that channel's frequency (tuning away lets it go out)
+let qmemVfo = null;
 function highlightActiveMem(st = last) {
   const cb = (st?.bands || []).find(b => b.band === (st?.control_band ?? 0));
-  const active = (cb && cb.mode === 1) ? cb.memory_channel : null;
+  const active = (cb && cb.mode === 1) ? cb.memory_channel
+    : (cb && cb.mode === 0 && qmemVfo && qmemVfo.band === cb.band && qmemVfo.hz === cb.rx_freq)
+      ? qmemVfo.ch : null;
   $$(".qbtn.qmem").forEach(b =>
     b.classList.toggle("active", active != null && memBase + Number(b.dataset.ch) === active));
 }
