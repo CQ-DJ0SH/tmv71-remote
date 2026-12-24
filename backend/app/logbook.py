@@ -525,7 +525,7 @@ class LogCache:
     def clean(q: str) -> str:
         return "".join(c for c in (q or "").upper() if c.isalnum() or c == "/")
 
-    def search(self, q: str, limit: int = 1000) -> dict:
+    def search(self, q: str, limit: int = 250) -> dict:
         q = self.clean(q)
         if len(q) < 2:
             return {"q": q, "short": True, "total": 0, "qsos": [], "log_size": 0}
