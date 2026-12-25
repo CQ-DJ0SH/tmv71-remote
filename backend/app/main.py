@@ -1385,7 +1385,7 @@ class CallsignService:
             mic = time.monotonic() < mic_end
             if settings.spk_enabled and self._spk.available:
                 self._seg_tick(None if mic else pcm, active and not mic)
-            calls = []
+            calls, overs = [], []
             try:
                 # Keep feeding for a couple of chunks after the over ends: the
                 # chunk popped right after BUSY drops still carries the tail of
@@ -1395,17 +1395,20 @@ class CallsignService:
                     # speaker-jack card (dual): the radio de-emphasised it already
                     self._rec.deemph = self.audio.asr_flat
                     self._rec.allow_own = mic
-                    calls = self._snap(await asyncio.to_thread(self._rec.feed, pcm))
+                    calls = self._snap(await asyncio.to_thread(self._rec.feed, pcm), overs)
                 if active:
                     tail = 2
                 elif tail > 0:
                     tail -= 1
                     if tail == 0:                    # tail fed -> finalise
-                        calls += self._snap(await asyncio.to_thread(self._rec.flush))
+                        calls += self._snap(await asyncio.to_thread(self._rec.flush), overs)
             except Exception:  # noqa: BLE001
                 calls = []
             for call, conf, text, nbest in calls:
                 await self._emit(call, conf, text, nbest, mic)
+            if overs and not mic:
+                for over in overs:
+                    self._emit_over(over)
 
     # ---- speaker segmentation ---------------------------------------------
     # An over is bounded by the PAUSE in speech, not by the carrier. Through a
@@ -1652,7 +1655,7 @@ class CallsignService:
         self._broadcast({"t": "asrvoice", "event": "match", "act": False,
                          "final": settings.spk_act, "dur": round(speech, 1), **m})
 
-    def _snap(self, calls):
+    def _snap(self, calls, overs: list | None = None):
         """Attach the recognizer's raw text / N-best to each call *now*.
 
         feed() and flush() can both run in one loop iteration; the second one
@@ -1660,25 +1663,51 @@ class CallsignService:
         label a call with another segment's words."""
         text = self._rec.last_text if self._rec else ""
         nbest = list(self._rec.last_nbest[1:]) if self._rec else []
+        if overs is not None and self._rec and self._rec.last_all:
+            overs.append(list(self._rec.last_all))
+            self._rec.last_all = []                    # an utterance is reported once
         return [(c, cf, text, nbest) for c, cf in calls]
+
+    def _correct(self, call: str) -> str:
+        """A 6-char hit that isn't an assigned callsign but is one spurious letter
+        away from one is corrected: first try dropping the last character (a
+        trailing mishear or extra speech, DA1XY + "Portabel" -> DA1XYP), else a
+        *unique* single-letter deletion within the suffix (an inserted letter,
+        e.g. DO1XO heard as DO1XRO from "X-ray"). Prefix D+region+digit is kept."""
+        if len(call) == 6 and self._calls and call not in self._calls:
+            if call[:5] in self._calls:
+                return call[:5]
+            alts = {call[:i] + call[i + 1:] for i in range(3, 6)}
+            assigned = [a for a in alts if a in self._calls]
+            if len(assigned) == 1:
+                return assigned[0]
+        return call
+
+    def _emit_over(self, calls: list) -> None:
+        """Reports every callsign of one utterance, in the order spoken, to the
+        HamBird server. Unlike the contact card this includes our own call and is
+        neither voted on nor muted as a repeat: a pager has to see "DJ0SH from
+        DO1YM" as the two calls it is, each time it is said. Calls that are not
+        in the assigned list are left out, so a mishear pages nobody."""
+        out = []
+        for call, conf in calls:
+            call = self._correct(call)
+            info = self._calls.get(call)
+            if self._calls and info is None:
+                continue
+            if out and out[-1]["call"] == call:
+                continue
+            out.append({"call": call, "conf": round(conf, 2), "valid": True,
+                        "name": (info or {}).get("name", ""),
+                        "city": (info or {}).get("city", "")})
+        if out:
+            self._broadcast({"t": "over", "calls": out})
 
     async def _emit(self, call: str, conf: float,
                     text: str = "", nbest: list | None = None,
                     mic: bool = False) -> None:
-        # A 6-char hit that isn't an assigned callsign but is one spurious letter
-        # away from one is corrected: first try dropping the last character (a
-        # trailing mishear or extra speech, DA1XY + "Portabel" -> DA1XYP), else a
-        # *unique* single-letter deletion within the suffix (an inserted letter,
-        # e.g. DO1XO heard as DO1XRO from "X-ray"). Prefix D+region+digit is kept.
         heard = call
-        if len(call) == 6 and self._calls and call not in self._calls:
-            if call[:5] in self._calls:
-                call = call[:5]
-            else:
-                alts = {call[:i] + call[i + 1:] for i in range(3, 6)}
-                assigned = [a for a in alts if a in self._calls]
-                if len(assigned) == 1:
-                    call = assigned[0]
+        call = self._correct(call)         # one spurious letter away from an assigned call
         # the correction may turn a misread (DJ0SHL) into our own call, which the
         # recognizer's filter could not see
         if not mic and call == callsign_asr.normalize_call(settings.callsign):
@@ -3184,13 +3213,16 @@ async def ws_callsign(ws: WebSocket) -> None:
         _hambird_clients += 1
     q = callsign_svc.subscribe()
     try:
-        await ws.send_json({"t": "status", **callsign_svc.status()})
+        # "overs": this version also reports every callsign of an utterance ("over" messages)
+        await ws.send_json({"t": "status", **callsign_svc.status(), "overs": True})
         await ws.send_json({"t": "asrloghist", "lines": callsign_svc.log_history()})
         while True:
             try:
                 msg = await asyncio.wait_for(q.get(), timeout=15)
             except asyncio.TimeoutError:
                 await ws.send_json({"t": "idle"})
+                continue
+            if msg.get("t") == "over" and not hambird:     # only the HamBird server reads these
                 continue
             await ws.send_json(msg)
     except WebSocketDisconnect:

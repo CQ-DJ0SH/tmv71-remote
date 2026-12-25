@@ -215,6 +215,7 @@ class CallsignRecognizer:
         self._is_valid = is_valid             # optional call->bool (assigned-list)
         self.last_text = ""                   # raw words of the last utterance (log)
         self.last_nbest: list = []            # last N-best callsign candidates (log)
+        self.last_all: list = []              # every call of the last utterance, see _all_calls
         self._fir_hist = np.zeros(len(_ASR_FIR) - 1, dtype=np.float32)   # overlap-save
         self.deemph = True        # False: the audio is de-emphasised already (speaker jack)
 
@@ -260,6 +261,7 @@ class CallsignRecognizer:
         alts = result.get("alternatives")
         if not alts:                              # no n-best (safety) -> single hyp
             alts = [result]
+        self.last_all = self._all_calls(alts)
         # raw words of the top hypothesis (what Vosk actually heard) — for the log
         self.last_text = (alts[0].get("text") or "").strip()
         pool: dict = {}                           # call -> (conf, rank, valid)
@@ -279,7 +281,29 @@ class CallsignRecognizer:
         call, (conf, _rank, _valid) = ranked[0]
         return [(call, conf)]
 
-    def _extract_one(self, hyp: dict) -> List[Tuple[str, float]]:
+    def _all_calls(self, alts: list) -> List[Tuple[str, float]]:
+        """Every callsign of the utterance in the order spoken, our own included.
+
+        _extract answers "who is on the air" with one call. A pager needs the other
+        reading of the same words: "DJ0SH from DO1YM" names two stations, and the
+        one being called is often our own. The calls come from a single hypothesis,
+        so that their order is the spoken one: the alternative with the most
+        assigned calls, then the most calls, then the more likely one."""
+        best, best_key = [], (0, 0, 0)
+        for rank, alt in enumerate(alts):
+            calls = []
+            for call, conf in self._extract_one(alt, keep_own=True):
+                if not calls or calls[-1][0] != call:      # a call repeated in one breath counts once
+                    calls.append((call, conf))
+            if not calls:
+                continue
+            listed = sum(1 for c, _ in calls if self._is_valid and self._is_valid(c))
+            key = (listed, len(calls), -rank)
+            if not best or key > best_key:
+                best, best_key = calls, key
+        return best
+
+    def _extract_one(self, hyp: dict, keep_own: bool = False) -> List[Tuple[str, float]]:
         # (letter, confidence, start, end) for every word that maps to a letter/digit
         items = []
         for w in hyp.get("result") or []:
@@ -312,7 +336,7 @@ class CallsignRecognizer:
                 seg = confs[a:b]
                 avg = sum(seg) / len(seg) if seg else 0.0
                 call = s[a:b]
-                if (call == self.own and not self.allow_own) or avg < self.min_conf:
+                if (call == self.own and not self.allow_own and not keep_own) or avg < self.min_conf:
                     continue
                 out.append((call, avg))
         return out
