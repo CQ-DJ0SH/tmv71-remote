@@ -2390,6 +2390,28 @@ async function loadDtmf() {
   });
 }
 
+// ---- HamBird integration (Settings > General) ------------------------------
+let hambirdCfg = null;
+function renderHambird(h) {
+  hambirdCfg = h;
+  $("#set-hambird-on").checked = !!h.enabled;
+  let txt = "";
+  if (h.enabled) {
+    const parts = [h.clients ? "HamBird server connected" : "no HamBird server connected"];
+    if (h.radio_on === false) parts.push("radio is off");
+    else if (!h.asr_available) parts.push("callsign recognition not installed");
+    else if (!h.asr_enabled) parts.push("callsign recognition is off");
+    else parts.push("listening");
+    if (h.auto_off_enabled) parts.push("auto power off on hold");
+    txt = parts.join(" · ");
+  }
+  $("#hambird-status").textContent = txt;
+}
+async function loadHambird() {
+  try { renderHambird(await api("GET", "/api/hambird")); }
+  catch { hambirdCfg = null; $("#hambird-status").textContent = "status unavailable"; }
+}
+
 // ---- KISS TNC (Settings > General) ----------------------------------------
 let kissCfg = null;
 function renderKiss(k) {
@@ -2427,6 +2449,7 @@ function bindSettings() {
     $("#set-apo-on").checked = !!powerState?.auto_off_enabled;
     $("#set-apo-sec").value = powerState?.auto_off_seconds ?? 60;
     loadKiss();
+    loadHambird();
     switchTab("general");
     loadSerialConfig();
     refreshLogo();
@@ -2530,6 +2553,11 @@ function bindSettings() {
     if (apoOn !== !!(powerState?.auto_off_enabled) || apoSec !== (powerState?.auto_off_seconds ?? 60)) {
       try { powerState = await api("POST", "/api/auto-power-off", { enabled: apoOn, seconds: apoSec }); }
       catch (e) { toast("Auto power off: " + e.message, "err"); }
+    }
+    // HamBird integration (server-side, persisted)
+    if (hambirdCfg && $("#set-hambird-on").checked !== hambirdCfg.enabled) {
+      try { renderHambird(await api("POST", "/api/hambird", { enabled: $("#set-hambird-on").checked })); }
+      catch (e) { toast("HamBird: " + e.message, "err"); }
     }
     // KISS TNC (server-side, persisted)
     if (kissCfg) {

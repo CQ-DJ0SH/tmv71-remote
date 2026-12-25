@@ -814,6 +814,14 @@
       </div>
       <p class="pane-hint">Auto power off cuts the radio's power via GPIO when no command arrives and no browser is connected for this long — the Pi does it itself, even if the page is closed.</p>
       <div class="mixer-field">
+        <span class="logo-label">HamBird</span>
+        <div class="form-grid">
+          <label class="check-label"><input type="checkbox" id="set-hambird-on"> HamBird server integration</label>
+        </div>
+        <p class="pane-hint">For a <a href="https://hambird.de" target="_blank" rel="noopener">HamBird</a> server that follows the callsign recognition and pages the stations it hears being called. While this is on, the radio is not powered off for inactivity and the callsign recognition is kept running, so the repeater is monitored around the clock. Switching the radio off by hand still works.</p>
+        <p class="kiss-status" id="hambird-status"></p>
+      </div>
+      <div class="mixer-field">
         <span class="logo-label">KISS TNC (TCP)</span>
         <div class="form-grid">
           <label class="check-label"><input type="checkbox" id="set-kiss-on"> KISS server</label>

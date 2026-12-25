@@ -55,7 +55,7 @@ from fastapi.staticfiles import StaticFiles
 from . import memory as memory_io
 from .config import APP_VERSION, save_runtime, settings
 from .models import (AsrManualRequest, AsrModsRequest, AudioDeviceRequest, AudioDualRequest, AudioGainRequest,
-                     AutoPowerOffRequest, KissConfigRequest,
+                     AutoPowerOffRequest, HamBirdRequest, KissConfigRequest,
                      BandDisplayRequest, BandLockRequest, BandModeRequest,
                      CallsignRequest,
                      ThemeRequest,
@@ -1875,6 +1875,11 @@ async def _auto_power_off_loop() -> None:
         await asyncio.sleep(2.0)
         if not settings.auto_power_off_enabled:
             continue
+        if settings.hambird_enabled:
+            # the HamBird server listens through this radio around the clock;
+            # the countdown starts afresh once the integration is switched off
+            touch_activity()
+            continue
         if not power_switch.available or power_switch.state is not True:
             continue
         # A connected client counts as activity (don't power off while watching).
@@ -2397,6 +2402,52 @@ async def set_auto_power_off(req: AutoPowerOffRequest) -> dict:
                  auto_power_off_seconds=req.seconds)
     touch_activity()
     return _power_switch_status()
+
+
+# --- HamBird integration ------------------------------------------------------
+# A HamBird server (separate program, usually on the same Pi) reads /ws/callsign
+# and pages the stations it hears being called. It needs the radio to listen all
+# the time, so the switch holds off the auto power off and makes sure the
+# callsign recognition is running.
+_hambird_clients = 0          # HamBird servers currently reading /ws/callsign
+
+
+def _hambird_status() -> dict:
+    asr = callsign_svc.status()
+    return {"enabled": settings.hambird_enabled,
+            "clients": _hambird_clients,
+            "asr_available": asr["available"], "asr_enabled": asr["enabled"],
+            "asr_suspended": asr["suspended"],
+            "radio_on": power_switch.state if power_switch.available else None,
+            "auto_off_enabled": settings.auto_power_off_enabled}
+
+
+@app.get("/api/hambird")
+async def get_hambird() -> dict:
+    return _hambird_status()
+
+
+@app.post("/api/hambird")
+async def set_hambird(req: HamBirdRequest) -> dict:
+    if settings.hambird_enabled != req.enabled:
+        settings.hambird_enabled = req.enabled
+        save_runtime(hambird_enabled=req.enabled)
+        logging.getLogger("tmv71").info(
+            "HamBird integration %s", "on" if req.enabled else "off")
+    if req.enabled and callsign_svc.available and not callsign_svc.enabled:
+        if power_switch.available and power_switch.state is False:
+            # radio dark: remember the wish, the ASR starts with the next power on
+            if not settings.asr_callsign_enabled:
+                settings.asr_callsign_enabled = True
+                save_runtime(asr_callsign_enabled=True)
+            callsign_svc._suspended = True
+        else:
+            try:
+                await callsign_svc.set_enabled(True)
+            except HTTPException:
+                pass              # reported through asr_enabled in the status
+    touch_activity()
+    return _hambird_status()
 
 
 @app.get("/api/callsign")
@@ -3125,7 +3176,11 @@ async def asr_log_drop(call: str) -> dict:
 
 @app.websocket("/ws/callsign")
 async def ws_callsign(ws: WebSocket) -> None:
+    global _hambird_clients
     await ws.accept()
+    hambird = ws.query_params.get("client") == "hambird"   # the HamBird server says who it is
+    if hambird:
+        _hambird_clients += 1
     q = callsign_svc.subscribe()
     try:
         await ws.send_json({"t": "status", **callsign_svc.status()})
@@ -3143,6 +3198,8 @@ async def ws_callsign(ws: WebSocket) -> None:
         pass
     finally:
         callsign_svc.unsubscribe(q)
+        if hambird:
+            _hambird_clients -= 1
 
 
 @app.get("/api/system")

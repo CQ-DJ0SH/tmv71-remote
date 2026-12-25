@@ -412,6 +412,23 @@ recorder to see the current duration and RAM use (~330 MB for a full hour).
 Endpoints: `POST /api/audio/record`, `/api/audio/record/clear`,
 `GET /api/audio/record.wav`.
 
+## HamBird integration
+
+[HamBird](https://hambird.de) is a pager for radio amateurs; its server is a
+separate program that reads this backend's callsign recognition
+(`/ws/callsign`) and pages the stations it hears being called.
+*Settings → General → HamBird* prepares the radio for that:
+
+- the radio is **not powered off for inactivity** while the switch is on — the
+  auto power off setting is kept and takes effect again when it is switched off;
+- the **callsign recognition is switched on** (or comes up with the next power
+  on, if the radio is dark);
+- the status line shows whether a HamBird server is connected. The server says
+  who it is by connecting to `/ws/callsign?client=hambird`.
+
+Switching the radio off by hand still works. `GET`/`POST /api/hambird`
+(`{"enabled": true}`) reads and sets the switch.
+
 ## KISS TNC (external APRS / packet programs)
 
 The TM-V71 has no TNC of its own; the APRS modem in the Digi panel is one in

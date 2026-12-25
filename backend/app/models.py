@@ -136,6 +136,11 @@ class AutoPowerOffRequest(BaseModel):
     seconds: int = Field(default=60, ge=10, le=86400)
 
 
+class HamBirdRequest(BaseModel):
+    """HamBird integration: keep the radio listening for a HamBird server."""
+    enabled: bool
+
+
 class KissConfigRequest(BaseModel):
     """KISS-over-TCP server for external APRS/packet programs."""
     enabled: bool

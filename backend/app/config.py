@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     # call from the browser. Changeable in the web settings.
     auto_power_off_enabled: bool = False
     auto_power_off_seconds: int = 60
+    # HamBird: a HamBird server next to this backend follows the callsign
+    # recognition around the clock and pages the stations it hears being called.
+    # While this is on, the radio is not powered off for inactivity.
+    hambird_enabled: bool = False
     # KISS over TCP for external APRS/packet programs (Graywolf, YAAC, Xastir …):
     # off by default, since a connected program can key the transmitter
     kiss_enabled: bool = False
@@ -206,7 +210,7 @@ _RUNTIME_KEYS = ("serial_port", "serial_baud", "gpio_power_pin",
                  "rx_gain", "tx_gain", "tx_auto_gain", "audio_device", "data_gain",
                  "squelch_a", "squelch_b",
                  "tx_buffer_ms", "ptt_tail_ms",
-                 "auto_power_off_enabled", "auto_power_off_seconds",
+                 "auto_power_off_enabled", "auto_power_off_seconds", "hambird_enabled",
                  "kiss_enabled", "kiss_port", "kiss_allow_tx", "kiss_tx_band",
                  "gpio_power_on",
                  "callsign", "locator", "roger_beep_enabled", "roger_beep_level", "theme",
