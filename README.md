@@ -386,6 +386,11 @@ At runtime only the cache is read (~30 ms for ~70k calls) — it is **never rebu
 automatically** (a multi-minute parse must not stall startup). If no cache is
 present, verification is skipped (nothing is flagged VOID).
 
+The German list can also be renewed from the web panel: **Settings → Callsign list →
+Load from Bundesnetzagentur** fetches the current PDF and runs the same converter in a
+process of its own. The old list stays in use until the new one is ready, and a failed
+run leaves PDF and cache as they were. It happens only on that click.
+
 The American register needs no text extraction: `l_amat.zip` is a set of
 pipe-separated tables, so the converter reads it in about 25 s (against 85 s for
 the German PDF) and keeps the 823,000 licences that are actually active — the

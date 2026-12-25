@@ -660,6 +660,7 @@ class CallsignService:
         self._recent: list = []                # (ts, call) for repetition voting
         self._log: list = self._log_load()     # ASR contact log (ring buffer of last N), kept on disk
         self._calls: dict = {}       # call -> {class,name,city,zip,street} (empty: unverified)
+        self._list_job = {"busy": False, "error": ""}   # register download + rebuild, see load_list
         self._suspended = False                # off because the radio is powered down
         self._lock = asyncio.Lock()
         # --- speaker segmentation (see speaker_id.py) ---
@@ -709,7 +710,57 @@ class CallsignService:
         return {"enabled": self.enabled, "available": self.available,
                 "ready": self._rec is not None, "suspended": self._suspended,
                 "region": settings.asr_region, "calls": len(self._calls),
+                "list": self.list_status(),
                 "spk": self.spk_status()}
+
+    def list_status(self) -> dict:
+        """The register on disk: how many callsigns, from when, and the reload job."""
+        cache = callsign_list.cache_path(settings.asr_region)
+        try:
+            date = os.path.getmtime(cache)
+        except OSError:
+            date = 0
+        return {"count": len(self._calls), "date": date, **self._list_job}
+
+    async def load_list(self) -> None:
+        """Fetch the current Rufzeichenliste and rebuild the cache from it.
+
+        The download goes next to the old PDF and replaces it only once the
+        cache has been built from it, so a failed run leaves both as they were.
+        The build is the converter of callsign_list (name, town, street, zip),
+        run as a process of its own: it takes minutes and must not hold up the
+        audio. The list in memory is swapped at the end.
+        """
+        import sys
+        log = logging.getLogger("tmv71")
+        pdf = settings.asr_calllist_pdf or callsign_list.default_pdf_path("de")
+        cache, new = callsign_list.cache_path("de"), pdf + ".new"
+        self._list_job.update(busy=True, error="")
+        self._broadcast({"t": "status", **self.status()})
+        try:
+            await asyncio.to_thread(callsign_list.fetch_register, new)
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "app.callsign_list", "--region", "de", new, cache,
+                cwd=os.path.normpath(os.path.join(os.path.dirname(__file__), "..")),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await asyncio.wait_for(proc.communicate(), 1800)
+            if proc.returncode:
+                raise RuntimeError((err.decode(errors="replace").strip().splitlines() or ["failed"])[-1])
+            os.replace(new, pdf)
+            if settings.asr_region == "de":
+                self._calls = await asyncio.to_thread(callsign_list.load, pdf, cache)
+            log.info("callsign list: reloaded from the Bundesnetzagentur (%s)",
+                     (out.decode(errors="replace").strip().splitlines() or [""])[0])
+            self._add_log(f"register reloaded: {len(self._calls)} callsigns")
+        except Exception as exc:  # noqa: BLE001 - shown in the settings
+            self._list_job["error"] = str(exc)[:200]
+            log.warning("callsign list: reload failed: %s", exc)
+            try:
+                os.remove(new)
+            except OSError:
+                pass
+        self._list_job["busy"] = False
+        self._broadcast({"t": "status", **self.status()})
 
     def spk_status(self) -> dict:
         return {"available": self._spk.available,
@@ -3113,6 +3164,18 @@ async def asr_config_set(req: AsrConfigRequest) -> dict:
     """Enable/disable off-air callsign recognition (loads the Vosk model)."""
     if req.enabled is not None:
         return await callsign_svc.set_enabled(req.enabled)
+    return callsign_svc.status()
+
+
+@app.post("/api/asr/list/load")
+async def asr_list_load() -> dict:
+    """Fetch the current Rufzeichenliste from the Bundesnetzagentur and rebuild the
+    register from it. Runs in the background; progress comes with the ASR status."""
+    if settings.asr_region != "de":
+        raise HTTPException(400, "only the German register can be fetched")
+    if callsign_svc._list_job["busy"]:
+        raise HTTPException(409, "the register is being loaded")
+    callsign_svc._list_task = asyncio.create_task(callsign_svc.load_list())
     return callsign_svc.status()
 
 

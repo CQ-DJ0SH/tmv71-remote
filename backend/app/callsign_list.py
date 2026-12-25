@@ -40,6 +40,37 @@ SOURCES = {
 }
 
 
+# Where the Bundesnetzagentur publishes the German register. The FCC dump is not
+# fetched from here: it is some 170 MB and its address changes with the day.
+REGISTER_URL = ("https://data.bundesnetzagentur.de/Bundesnetzagentur/SharedDocs/Downloads/DE/"
+                "Sachgebiete/Telekommunikation/Unternehmen_Institutionen/Frequenzen/Amateurfunk/"
+                "Rufzeichenliste/rufzeichenliste_afu.pdf")
+_MAX_REGISTER = 60 * 1024 * 1024
+
+
+def fetch_register(dest: str, url: str = REGISTER_URL) -> int:
+    """Download the German register to ``dest``. Returns its size in bytes.
+
+    Only on request (settings button), never by itself. What arrives is checked
+    for being a PDF of plausible size before anything is built from it.
+    """
+    import urllib.request
+    if not url.startswith("https://"):
+        raise ValueError("the register is fetched over https only")
+    req = urllib.request.Request(url, headers={"User-Agent": "tmv71-remote"})
+    size = 0
+    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+        while chunk := r.read(1 << 16):
+            size += len(chunk)
+            if size > _MAX_REGISTER:
+                raise ValueError("the file is larger than a register can be")
+            f.write(chunk)
+    with open(dest, "rb") as f:
+        if f.read(5) != b"%PDF-":
+            raise ValueError("what was fetched is not a PDF")
+    return size
+
+
 def default_pdf_path(region: str = "de") -> str:
     """Where the register is expected (overridable in settings)."""
     return SOURCES.get(region, SOURCES["de"])[0]

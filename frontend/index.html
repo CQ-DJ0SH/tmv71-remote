@@ -977,6 +977,12 @@
         <p class="pane-hint" id="asr-hint">Listens to the RX audio while the squelch is open and recognises spoken German callsigns (international &amp; German phonetic alphabet plus German letter names — "Delta Bravo null Sierra Papa" or "de-be-null-es-pe"). A hit is shown in the title bar next to your callsign and as a toast with QRZ.com details; your own callsign is ignored. Best-effort assist on voice — expect occasional misses/false hits. Needs the Vosk model on the Pi.</p>
       </div>
       <div class="mixer-field">
+        <span class="logo-label">Callsign list</span>
+        <button class="scan-clear" id="asr-list-load" type="button">Load from Bundesnetzagentur</button>
+        <span class="pane-hint" id="asr-list-state"></span>
+        <p class="pane-hint">Fetches the current <em>Rufzeichenliste</em> (PDF, about 10 MB) from bundesnetzagentur.de and rebuilds the register from it with the converter <code>app.callsign_list</code> — callsign, class, name, street and town. Takes a few minutes; the old list stays in use until the new one is ready. Only on this click, never by itself.</p>
+      </div>
+      <div class="mixer-field">
         <span class="logo-label">Voice ID</span>
         <label>Voice ID
           <select id="set-spk-mode">

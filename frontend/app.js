@@ -3984,6 +3984,18 @@ function connectSelcallWS(decode, isMuted, setMute) {
   ws.onerror = () => { try { ws.close(); } catch {} };
 }
 
+// The register behind the detection: how many callsigns, from when, and the
+// state of a reload started with the button in the settings.
+function reflectAsrList(l, region) {
+  const btn = $("#asr-list-load"), st = $("#asr-list-state");
+  if (btn) btn.disabled = !!l.busy || region !== "de";
+  if (!st) return;
+  if (l.busy) st.textContent = "loading and reading the list …";
+  else if (l.error) st.textContent = "failed: " + l.error;
+  else st.textContent = (l.count ? l.count.toLocaleString() + " callsigns" : "no list loaded")
+    + (l.date ? ", file of " + new Date(l.date * 1000).toLocaleDateString() : "");
+}
+
 // ---- callsign auto-detect (Vosk ASR) --------------------------------------
 function reflectAsr(s) {
   if (!s) return;
@@ -3994,6 +4006,7 @@ function reflectAsr(s) {
   }
   const tgl = $("#set-asr-callsign");
   if (tgl) { tgl.checked = !!s.enabled; tgl.disabled = !s.available; }
+  if (s.list) reflectAsrList(s.list, s.region);
   if (s.spk) reflectSpk(s.spk);
   // The detected-callsign field stays on screen too — it is the place a call
   // appears, and an empty frame says that more clearly than a gap in the bar.
@@ -4118,6 +4131,13 @@ function bindCallsign() {
           : v === "observe" ? "Voice ID: observe"
                             : "Voice ID off", v === "off" ? "" : "ok");
     } catch (err) { toast("Voice ID: " + err.message, "err"); }
+  });
+  const listBtn = $("#asr-list-load");
+  if (listBtn) listBtn.addEventListener("click", async () => {
+    try {
+      reflectAsr(await api("POST", "/api/asr/list/load"));
+      toast("Callsign list: loading", "ok");
+    } catch (err) { toast("Callsign list: " + err.message, "err"); }
   });
   const tgl = $("#set-asr-callsign");
   if (tgl) tgl.addEventListener("change", async e => {
