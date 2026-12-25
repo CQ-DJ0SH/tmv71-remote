@@ -423,6 +423,8 @@ separate program that reads this backend's callsign recognition
   auto power off setting is kept and takes effect again when it is switched off;
 - the **callsign recognition is switched on** (or comes up with the next power
   on, if the radio is dark);
+- the **power button carries an orange ring and the mark "HB"**, so it is plain
+  why the radio stays on;
 - the status line shows whether a HamBird server is connected. The server says
   who it is by connecting to `/ws/callsign?client=hambird`.
 

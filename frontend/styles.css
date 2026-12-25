@@ -243,6 +243,12 @@ body.theme-light .rh-cert-btn:hover{color:var(--ink)}}
    compositor at 60fps and the GPU process busy while the radio is off; the
    overlay is the indicator now. The off button still shows its red static style.) */
 #power-switch.off{box-shadow:0 0 0 1px rgba(193,57,47,.5)}
+/* HamBird integration on: the radio is kept on for the HamBird server */
+#power-switch.hambird{position:relative; box-shadow:0 0 0 2px #e8821e}
+#power-switch.hambird.off{box-shadow:0 0 0 2px #e8821e, 0 0 0 3px rgba(193,57,47,.6)}
+#power-switch.hambird::after{content:"HB"; position:absolute; top:-7px; right:-9px; padding:1px 4px 0;
+  border-radius:6px; background:#e8821e; color:#1b1d20; font:700 9px/13px var(--font-mono); letter-spacing:.04em;
+  pointer-events:none}
 
 /* ---------------- top bar ---------------- */
 .topbar{

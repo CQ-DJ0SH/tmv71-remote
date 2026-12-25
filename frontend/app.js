@@ -1953,10 +1953,15 @@ function refreshPowerUi() {
     if (audioWant || audioPc) audioDisconnect();
     if (hrf.on) { hrf.on = false; updateHrfPower(); hrfSync(); }
   }
-  btn.title = !avail ? "Set the GPIO pin in Settings"
+  // HamBird integration on: the radio is kept on for the HamBird server
+  const hb = avail && !!powerState.hambird;
+  btn.classList.toggle("hambird", hb);
+  btn.title = (!avail ? "Set the GPIO pin in Settings"
     : on === true ? "Radio is ON — click to turn off"
     : on === false ? "Radio is OFF — click to turn on"
-    : "Radio on/off (GPIO)";
+    : "Radio on/off (GPIO)") +
+    (hb ? (on === false ? " · HamBird integration is on, but the radio is off: nothing is monitored"
+                        : " · kept on for HamBird: auto power off on hold") : "");
   updateRadioHint();
 }
 async function refreshPower() {
@@ -2558,6 +2563,7 @@ function bindSettings() {
     if (hambirdCfg && $("#set-hambird-on").checked !== hambirdCfg.enabled) {
       try { renderHambird(await api("POST", "/api/hambird", { enabled: $("#set-hambird-on").checked })); }
       catch (e) { toast("HamBird: " + e.message, "err"); }
+      refreshPower();                    // the power button carries the HamBird mark
     }
     // KISS TNC (server-side, persisted)
     if (kissCfg) {

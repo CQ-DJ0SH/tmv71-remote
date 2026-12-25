@@ -2360,6 +2360,7 @@ def _power_switch_status() -> dict:
     st = power_switch.status()
     st["auto_off_enabled"] = settings.auto_power_off_enabled
     st["auto_off_seconds"] = settings.auto_power_off_seconds
+    st["hambird"] = settings.hambird_enabled      # marks the power button: kept on for HamBird
     return st
 
 
