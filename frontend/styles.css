@@ -3289,15 +3289,15 @@ body.theme-light .scan-zone .scan-head h2{color:#5a6976}
 .hackrf-zone{--accent:#2b84d0; --accent-glow:#2b84d0}
 
 /* "Load from Bundesnetzagentur": an action, not a side note — in the accent of
-   the audio panel whose settings it sits in (violet), and visibly at work for
+   the settings dialog (the cyan of its switches and OK buttons), and visibly at work for
    the minutes a reload takes */
 .scan-clear.list-load{
-  --ll:#8b7ad6;
+  --ll:var(--cyan);
   margin-left:0; padding:8px 16px; font-size:12px; letter-spacing:.14em;
   color:var(--ll); background:color-mix(in srgb, var(--ll) 14%, transparent);
   border-color:var(--ll);
 }
-body.theme-light .scan-clear.list-load{--ll:#5b49b0}
+body.theme-light .scan-clear.list-load{--ll:#0c7b71}
 @media (hover:hover){
   .scan-clear.list-load:hover:not(:disabled){
     color:var(--ll); border-color:var(--ll);
