@@ -2548,7 +2548,7 @@ body.theme-light .mixer-row .mx-mute input{color-scheme:light}
 body.theme-light .stats-tab td.st-bar i{background:linear-gradient(90deg,#7c95a3,#435b69)}
 body.theme-light .stats-tab tbody tr:first-child td.st-bar i{
   background:linear-gradient(90deg,#5a7482,#22323c)}
-.confirm-msg{font-family:var(--font-ui); font-size:13px; line-height:1.5; color:var(--text)}
+.confirm-msg{font-family:var(--font-ui); font-size:13px; line-height:1.5; color:var(--text); white-space:pre-line}
 #mem-new{color:var(--amber)!important}
 @media (hover:hover){
 #mem-new:hover{border-color:var(--amber)!important; color:var(--amber)!important}}
@@ -3287,3 +3287,16 @@ body.theme-light .scan-zone .scan-head h2{color:#5a6976}
    the panel accent a little darker than the old waterfall blue */
 .hrf-ready .dot{background:var(--ok); box-shadow:0 0 7px 1px color-mix(in srgb, var(--ok) 70%, transparent)}
 .hackrf-zone{--accent:#2b84d0; --accent-glow:#2b84d0}
+
+/* "Load from Bundesnetzagentur": an action, not a side note — filled like the
+   other primary controls, and visibly at work for the minutes a reload takes */
+.scan-clear.list-load{
+  margin-left:0; padding:8px 16px; font-size:12px; letter-spacing:.14em;
+  color:var(--text); background:var(--ctrl-bg); border-color:var(--amber);
+}
+@media (hover:hover){
+  .scan-clear.list-load:hover:not(:disabled){color:var(--amber)}
+}
+.scan-clear.list-load:disabled{opacity:.45; cursor:default}
+.scan-clear.list-load.busy{opacity:1; color:var(--amber); animation:list-load-pulse 1.2s ease-in-out infinite}
+@keyframes list-load-pulse{50%{opacity:.45}}

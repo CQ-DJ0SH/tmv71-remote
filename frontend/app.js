@@ -144,6 +144,7 @@ function confirmDialog(message, opts = {}) {
   okBtn.textContent = opts.okText || "OK";
   cancelBtn.textContent = opts.cancelText || "CANCEL";
   okBtn.className = opts.danger ? "btn-danger" : "btn-primary";
+  cancelBtn.hidden = !!opts.info;            // a plain notice: OK only
   return new Promise(resolve => {
     const close = val => {
       m.classList.remove("open");
@@ -3986,9 +3987,25 @@ function connectSelcallWS(decode, isMuted, setMute) {
 
 // The register behind the detection: how many callsigns, from when, and the
 // state of a reload started with the button in the settings.
+let asrListWas = null;      // {busy, count} last seen, to notice the end of a reload
 function reflectAsrList(l, region) {
   const btn = $("#asr-list-load"), st = $("#asr-list-state");
-  if (btn) btn.disabled = !!l.busy || region !== "de";
+  if (btn) {
+    btn.disabled = !!l.busy || region !== "de";
+    btn.classList.toggle("busy", !!l.busy);
+    btn.textContent = l.busy ? "Loading …" : "Load from Bundesnetzagentur";
+  }
+  // The reload takes minutes: say when it is over, and what came of it. Only
+  // where the start was seen on this page — a page opened later stays quiet.
+  if (asrListWas?.busy && !l.busy) {
+    const before = asrListWas.count;
+    if (l.error) confirmDialog("The callsign list could not be loaded:\n" + l.error
+      + "\n\nThe previous list stays in use.", { title: "CALLSIGN LIST", info: true });
+    else confirmDialog((l.count || 0).toLocaleString() + " callsigns loaded from the Bundesnetzagentur"
+      + (before ? " (before: " + before.toLocaleString() + ")." : "."),
+      { title: "CALLSIGN LIST", info: true });
+  }
+  asrListWas = { busy: !!l.busy, count: l.busy ? (asrListWas?.count ?? l.count) : l.count };
   if (!st) return;
   if (l.busy) st.textContent = "loading and reading the list …";
   else if (l.error) st.textContent = "failed: " + l.error;
@@ -4134,6 +4151,10 @@ function bindCallsign() {
   });
   const listBtn = $("#asr-list-load");
   if (listBtn) listBtn.addEventListener("click", async () => {
+    if (!await confirmDialog("Load the current callsign list from bundesnetzagentur.de?\n\n"
+        + "About 10 MB, takes around five minutes. The present list stays in use until "
+        + "the new one is ready; a notice follows when it is done.",
+        { title: "CALLSIGN LIST", okText: "LOAD", cancelText: "CANCEL" })) return;
     try {
       reflectAsr(await api("POST", "/api/asr/list/load"));
       toast("Callsign list: loading", "ok");
