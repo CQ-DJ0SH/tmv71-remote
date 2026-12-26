@@ -3175,6 +3175,9 @@ async def asr_list_load() -> dict:
         raise HTTPException(400, "only the German register can be fetched")
     if callsign_svc._list_job["busy"]:
         raise HTTPException(409, "the register is being loaded")
+    # busy from this very answer on: the task has not run a line yet, and a
+    # reply that still says "idle" leaves the button live for a second click
+    callsign_svc._list_job.update(busy=True, error="")
     callsign_svc._list_task = asyncio.create_task(callsign_svc.load_list())
     return callsign_svc.status()
 
