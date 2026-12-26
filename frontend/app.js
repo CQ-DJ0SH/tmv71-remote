@@ -3987,13 +3987,37 @@ function connectSelcallWS(decode, isMuted, setMute) {
 
 // The register behind the detection: how many callsigns, from when, and the
 // state of a reload started with the button in the settings.
+// what the register of a region is, in the words of the settings
+function asrListSrc(region) {
+  return region === "us"
+    ? { who: "FCC", size: "about 190 MB", time: "around two minutes",
+        hint: "Fetches the current weekly ULS dump of the amateur service (zip, about 190 MB) "
+          + "from the FCC and rebuilds the register from it — callsign, class, name, street and town. "
+          + "Takes around two minutes; the old list stays in use until the new one is ready. "
+          + "Only on this click, never by itself." }
+    : { who: "Bundesnetzagentur", size: "about 10 MB", time: "around five minutes",
+        hint: "Fetches the current Rufzeichenliste (PDF, about 10 MB) from the Bundesnetzagentur "
+          + "and rebuilds the register from it — callsign, class, name, street and town. "
+          + "Takes around five minutes; the old list stays in use until the new one is ready. "
+          + "Only on this click, never by itself." };
+}
 let asrListWas = null;      // {busy, count} last seen, to notice the end of a reload
 function reflectAsrList(l, region) {
   const btn = $("#asr-list-load"), st = $("#asr-list-state");
   if (btn) {
-    btn.disabled = !!l.busy || region !== "de";
+    btn.disabled = !!l.busy || !l.url;
     btn.classList.toggle("busy", !!l.busy);
-    btn.textContent = l.busy ? "Loading …" : "Load from Bundesnetzagentur";
+    btn.textContent = l.busy ? "Loading …" : "Load from " + asrListSrc(region).who;
+  }
+  const hint = $("#asr-list-hint");
+  if (hint && (hint.dataset.region !== region || hint.dataset.url !== (l.url || ""))) {
+    hint.dataset.region = region; hint.dataset.url = l.url || "";
+    hint.textContent = asrListSrc(region).hint + " Source: ";
+    if (l.url) {
+      const a = document.createElement("a");
+      a.href = l.url; a.textContent = l.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      hint.appendChild(a);
+    } else hint.append("none for this region");
   }
   // The reload takes minutes: say when it is over, and what came of it. Only
   // where the start was seen on this page — a page opened later stays quiet.
@@ -4001,7 +4025,7 @@ function reflectAsrList(l, region) {
     const before = asrListWas.count;
     if (l.error) confirmDialog("The callsign list could not be loaded:\n" + l.error
       + "\n\nThe previous list stays in use.", { title: "CALLSIGN LIST", info: true });
-    else confirmDialog((l.count || 0).toLocaleString() + " callsigns loaded from the Bundesnetzagentur"
+    else confirmDialog((l.count || 0).toLocaleString() + " callsigns loaded from the " + asrListSrc(region).who
       + (before ? " (before: " + before.toLocaleString() + ")." : "."),
       { title: "CALLSIGN LIST", info: true });
   }
@@ -4151,9 +4175,11 @@ function bindCallsign() {
   });
   const listBtn = $("#asr-list-load");
   if (listBtn) listBtn.addEventListener("click", async () => {
-    if (!await confirmDialog("Load the current callsign list from bundesnetzagentur.de?\n\n"
-        + "About 10 MB, takes around five minutes. The present list stays in use until "
-        + "the new one is ready; a notice follows when it is done.",
+    const src = asrListSrc(asrRegion), url = $("#asr-list-hint")?.dataset.url || "";
+    if (!await confirmDialog("Load the current callsign list from the " + src.who + "?\n\n"
+        + (url ? url + "\n\n" : "")
+        + src.size[0].toUpperCase() + src.size.slice(1) + ", takes " + src.time
+        + ". The present list stays in use until the new one is ready; a notice follows when it is done.",
         { title: "CALLSIGN LIST", okText: "LOAD", cancelText: "CANCEL" })) return;
     try {
       reflectAsr(await api("POST", "/api/asr/list/load"));

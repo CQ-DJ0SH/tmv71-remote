@@ -40,34 +40,51 @@ SOURCES = {
 }
 
 
-# Where the Bundesnetzagentur publishes the German register. The FCC dump is not
-# fetched from here: it is some 170 MB and its address changes with the day.
+# Where the registers are published. The German one is a PDF of some 10 MB; the
+# FCC's is the weekly complete ULS dump of the amateur service, a zip of nearly
+# 200 MB (the daily files beside it are differences only and are not used).
 REGISTER_URL = ("https://data.bundesnetzagentur.de/Bundesnetzagentur/SharedDocs/Downloads/DE/"
                 "Sachgebiete/Telekommunikation/Unternehmen_Institutionen/Frequenzen/Amateurfunk/"
                 "Rufzeichenliste/rufzeichenliste_afu.pdf")
-_MAX_REGISTER = 60 * 1024 * 1024
+REGISTER_URLS = {
+    "de": REGISTER_URL,
+    "us": "https://data.fcc.gov/download/pub/uls/complete/l_amat.zip",
+}
+# per region: what the file must start with, and the size no register exceeds
+_REGISTER_KIND = {
+    "de": (b"%PDF-", "a PDF", 60 * 1024 * 1024),
+    "us": (b"PK\x03\x04", "a zip archive", 600 * 1024 * 1024),
+}
 
 
-def fetch_register(dest: str, url: str = REGISTER_URL) -> int:
-    """Download the German register to ``dest``. Returns its size in bytes.
+def register_url(region: str = "de") -> str:
+    return REGISTER_URLS.get(region, "")
+
+
+def fetch_register(dest: str, region: str = "de") -> int:
+    """Download a region's register to ``dest``. Returns its size in bytes.
 
     Only on request (settings button), never by itself. What arrives is checked
-    for being a PDF of plausible size before anything is built from it.
+    for being the right kind of file, of plausible size, before anything is
+    built from it.
     """
     import urllib.request
+    url = REGISTER_URLS[region]
+    magic, what, limit = _REGISTER_KIND[region]
     if not url.startswith("https://"):
         raise ValueError("the register is fetched over https only")
-    req = urllib.request.Request(url, headers={"User-Agent": "tmv71-remote"})
+    # the FCC's server answers 403 to a request without an Accept header
+    req = urllib.request.Request(url, headers={"User-Agent": "tmv71-remote", "Accept": "*/*"})
     size = 0
     with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
         while chunk := r.read(1 << 16):
             size += len(chunk)
-            if size > _MAX_REGISTER:
+            if size > limit:
                 raise ValueError("the file is larger than a register can be")
             f.write(chunk)
     with open(dest, "rb") as f:
-        if f.read(5) != b"%PDF-":
-            raise ValueError("what was fetched is not a PDF")
+        if f.read(len(magic)) != magic:
+            raise ValueError("what was fetched is not " + what)
     return size
 
 

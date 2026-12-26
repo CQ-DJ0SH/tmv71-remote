@@ -720,7 +720,8 @@ class CallsignService:
             date = os.path.getmtime(cache)
         except OSError:
             date = 0
-        return {"count": len(self._calls), "date": date, **self._list_job}
+        return {"count": len(self._calls), "date": date,
+                "url": callsign_list.register_url(settings.asr_region), **self._list_job}
 
     async def load_list(self) -> None:
         """Fetch the current Rufzeichenliste and rebuild the cache from it.
@@ -733,23 +734,28 @@ class CallsignService:
         """
         import sys
         log = logging.getLogger("tmv71")
-        pdf = settings.asr_calllist_pdf or callsign_list.default_pdf_path("de")
-        cache, new = callsign_list.cache_path("de"), pdf + ".new"
+        reg = settings.asr_region if settings.asr_region in callsign_list.REGISTER_URLS else "de"
+        pdf = settings.asr_calllist_pdf or callsign_list.default_pdf_path(reg)
+        # the converter tells the FCC zip from the PDF by the file's ending,
+        # so the download keeps it: l_amat.new.zip, not l_amat.zip.new
+        root, ext = os.path.splitext(pdf)
+        cache, new = callsign_list.cache_path(reg), root + ".new" + ext
         self._list_job.update(busy=True, error="")
         self._broadcast({"t": "status", **self.status()})
         try:
-            await asyncio.to_thread(callsign_list.fetch_register, new)
+            await asyncio.to_thread(callsign_list.fetch_register, new, reg)
             proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "app.callsign_list", "--region", "de", new, cache,
+                sys.executable, "-m", "app.callsign_list", "--region", reg, new, cache,
                 cwd=os.path.normpath(os.path.join(os.path.dirname(__file__), "..")),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             out, err = await asyncio.wait_for(proc.communicate(), 1800)
             if proc.returncode:
                 raise RuntimeError((err.decode(errors="replace").strip().splitlines() or ["failed"])[-1])
             os.replace(new, pdf)
-            if settings.asr_region == "de":
+            if settings.asr_region == reg:      # still the region it was started for
                 self._calls = await asyncio.to_thread(callsign_list.load, pdf, cache)
-            log.info("callsign list: reloaded from the Bundesnetzagentur (%s)",
+            log.info("callsign list: reloaded from %s (%s)",
+                     "the FCC" if reg == "us" else "the Bundesnetzagentur",
                      (out.decode(errors="replace").strip().splitlines() or [""])[0])
             self._add_log(f"register reloaded: {len(self._calls)} callsigns")
         except Exception as exc:  # noqa: BLE001 - shown in the settings
@@ -3169,10 +3175,10 @@ async def asr_config_set(req: AsrConfigRequest) -> dict:
 
 @app.post("/api/asr/list/load")
 async def asr_list_load() -> dict:
-    """Fetch the current Rufzeichenliste from the Bundesnetzagentur and rebuild the
+    """Fetch the current register of the region (BNetzA or FCC) and rebuild the
     register from it. Runs in the background; progress comes with the ASR status."""
-    if settings.asr_region != "de":
-        raise HTTPException(400, "only the German register can be fetched")
+    if settings.asr_region not in callsign_list.REGISTER_URLS:
+        raise HTTPException(400, "no register to fetch for this region")
     if callsign_svc._list_job["busy"]:
         raise HTTPException(409, "the register is being loaded")
     # busy from this very answer on: the task has not run a line yet, and a
