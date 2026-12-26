@@ -4998,7 +4998,7 @@ function spkListPaint(k) {
         + ` unlisted ${g.void || 0}`
         + ` · refused: voice of a known station ${g.known || 0},`
         + ` unlike its profile ${g.foreign || 0}, net control ${(g.modvoice || 0) + (g.mod || 0)},`
-        + ` repeater call ${g.relay || 0} · profiles started over ${g.restart || 0}`
+        + ` repeater call ${g.relay || 0}, no browser connected ${g.unwatched || 0} · profiles started over ${g.restart || 0}`
         + ` · without a callsign ${g.nocall} · of those matched ${g.accept}`
         + ` · during the over: ${g.live || 0} checked, ${g.liveok || 0} matched`
       : "no overs evaluated yet";

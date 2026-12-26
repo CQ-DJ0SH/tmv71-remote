@@ -676,6 +676,7 @@ class CallsignService:
         # Why so few voices get learned is the first question the panel raises,
         # so the segmenter counts what it did with each over instead of leaving
         # it to guesswork.
+        self.browsers = 0        # pages on /ws/callsign (the HamBird server is not one)
         self._seg_stat = {"overs": 0, "short": 0, "nocall": 0, "multi": 0,
                           "enrol": 0, "match": 0, "accept": 0, "manual": 0,
                           # why a labelled over was still not learned from
@@ -1676,6 +1677,12 @@ class CallsignService:
         call, why = self._enrol_label(
             win, t0, t1, speech, callsign_asr.normalize_call(settings.callsign),
             self._calls)
+        if call and not self.browsers:
+            # Nobody is watching: only the HamBird server listens. A profile
+            # learned now could not be seen going wrong, let alone corrected —
+            # so the label is dropped and the over is only matched, like one
+            # without a callsign.
+            call, why = None, "unwatched"
         # "enrol"/"order"/"manual" are counted when the over was really
         # learned (below) — a label a guard then refuses is not "learned"
         if not call:
@@ -3320,6 +3327,8 @@ async def ws_callsign(ws: WebSocket) -> None:
     hambird = ws.query_params.get("client") == "hambird"   # the HamBird server says who it is
     if hambird:
         _hambird_clients += 1
+    else:
+        callsign_svc.browsers += 1
     q = callsign_svc.subscribe()
     try:
         # "overs": this version also reports every callsign of an utterance ("over" messages)
@@ -3342,6 +3351,8 @@ async def ws_callsign(ws: WebSocket) -> None:
         callsign_svc.unsubscribe(q)
         if hambird:
             _hambird_clients -= 1
+        else:
+            callsign_svc.browsers -= 1
 
 
 @app.get("/api/system")
