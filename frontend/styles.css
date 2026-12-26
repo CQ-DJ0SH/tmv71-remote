@@ -3310,3 +3310,8 @@ body.theme-light .scan-clear.list-load{--ll:#0c7b71}
 .list-url{margin-top:8px}
 .list-url input{font-size:11px}
 .confirm-msg{overflow-wrap:anywhere}
+/* Settings: one distance between a control and the description under it.
+   The hint had no top margin of its own, so the gap was whatever the control
+   above happened to bring — 14 px under a switch row, nothing under a button. */
+#settings :has(+ p.pane-hint){margin-bottom:0}
+#settings * + p.pane-hint{margin-top:10px}
