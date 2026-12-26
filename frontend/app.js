@@ -4010,15 +4010,19 @@ function reflectAsrList(l, region) {
     btn.textContent = l.busy ? "Loading …" : "Load from " + asrListSrc(region).who;
   }
   const hint = $("#asr-list-hint");
-  if (hint && (hint.dataset.region !== region || hint.dataset.url !== (l.url || ""))) {
-    hint.dataset.region = region; hint.dataset.url = l.url || "";
-    hint.textContent = asrListSrc(region).hint + " Source: ";
-    if (l.url) {
-      const a = document.createElement("a");
-      a.href = l.url; a.textContent = l.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-      hint.appendChild(a);
-    } else hint.append("none for this region");
+  if (hint) { hint.textContent = asrListSrc(region).hint; hint.dataset.url = l.url || ""; }
+  // the address it is fetched from: editable, the built-in one as the fallback
+  const uin = $("#asr-list-url"), usave = $("#asr-list-url-save"), ureset = $("#asr-list-url-reset");
+  if (uin) {
+    // never overwrite an edit that is not saved yet; otherwise follow the server
+    const dirty = uin.dataset.saved !== undefined && uin.value.trim() !== uin.dataset.saved;
+    if (!dirty) uin.value = l.url || "";
+    uin.dataset.saved = l.url || "";
+    uin.placeholder = l.url_default || "https://…";
+    uin.disabled = !!l.busy || !l.url_default;
   }
+  if (usave) usave.disabled = !!l.busy || !l.url_default;
+  if (ureset) ureset.disabled = !!l.busy || !l.url_default || l.url === l.url_default;
   // The reload takes minutes: say when it is over, and what came of it. Only
   // where the start was seen on this page — a page opened later stays quiet.
   if (asrListWas?.busy && !l.busy) {
@@ -4173,9 +4177,27 @@ function bindCallsign() {
                             : "Voice ID off", v === "off" ? "" : "ok");
     } catch (err) { toast("Voice ID: " + err.message, "err"); }
   });
+  const listUrlSet = async url => {
+    try {
+      const s = await api("POST", "/api/asr/list/url", { url });
+      const uin = $("#asr-list-url"); if (uin) delete uin.dataset.saved;   // take the server's value
+      reflectAsr(s);
+      toast(url ? "Callsign list: URL saved" : "Callsign list: default URL", "ok");
+    } catch (err) { toast("Callsign list URL: " + err.message, "err"); }
+  };
+  $("#asr-list-url-save")?.addEventListener("click", () => listUrlSet(($("#asr-list-url")?.value || "").trim()));
+  $("#asr-list-url")?.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); listUrlSet(e.target.value.trim()); }
+  });
+  $("#asr-list-url-reset")?.addEventListener("click", () => listUrlSet(""));
   const listBtn = $("#asr-list-load");
   if (listBtn) listBtn.addEventListener("click", async () => {
     const src = asrListSrc(asrRegion), url = $("#asr-list-hint")?.dataset.url || "";
+    const uin = $("#asr-list-url");
+    if (uin && uin.value.trim() !== (uin.dataset.saved || "")) {
+      toast("Callsign list: save the changed URL first (or press Default)", "err");
+      return;
+    }
     if (!await confirmDialog("Load the current callsign list from the " + src.who + "?\n\n"
         + (url ? url + "\n\n" : "")
         + src.size[0].toUpperCase() + src.size.slice(1) + ", takes " + src.time

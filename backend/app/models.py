@@ -238,6 +238,10 @@ class AsrModsRequest(BaseModel):
     calls: list[str] = Field(default_factory=list, max_length=200)
 
 
+class AsrListUrlRequest(BaseModel):
+    url: str = ""          # empty -> back to the built-in address
+
+
 class AsrManualRequest(BaseModel):
     """Add a contact card by hand, for when the recognition misses one."""
     call: str = Field(min_length=3, max_length=12)

@@ -61,7 +61,19 @@ def register_url(region: str = "de") -> str:
     return REGISTER_URLS.get(region, "")
 
 
-def fetch_register(dest: str, region: str = "de") -> int:
+def check_url(url: str) -> str:
+    """A register address as the operator typed it, tidied — or ValueError."""
+    from urllib.parse import urlsplit
+    url = (url or "").strip()
+    if len(url) > 500 or any(c.isspace() or ord(c) < 33 for c in url):
+        raise ValueError("not a usable address")
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("the address must begin with https://")
+    return url
+
+
+def fetch_register(dest: str, region: str = "de", url: str = "") -> int:
     """Download a region's register to ``dest``. Returns its size in bytes.
 
     Only on request (settings button), never by itself. What arrives is checked
@@ -69,10 +81,8 @@ def fetch_register(dest: str, region: str = "de") -> int:
     built from it.
     """
     import urllib.request
-    url = REGISTER_URLS[region]
+    url = check_url(url or REGISTER_URLS[region])
     magic, what, limit = _REGISTER_KIND[region]
-    if not url.startswith("https://"):
-        raise ValueError("the register is fetched over https only")
     # the FCC's server answers 403 to a request without an Accept header
     req = urllib.request.Request(url, headers={"User-Agent": "tmv71-remote", "Accept": "*/*"})
     size = 0

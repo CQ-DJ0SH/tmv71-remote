@@ -145,6 +145,9 @@ class Settings(BaseSettings):
     # region. Empty -> the region's default path. Neither the register nor its
     # extracted cache is committed (gitignored).
     asr_calllist_pdf: str = ""
+    # Where "Load from ..." fetches the register, per region, when the operator
+    # has put another address in the settings. Empty -> callsign_list's own.
+    asr_list_urls: dict = {}
 
     # Speaker recognition ("voice"): attribute an over that carries no spoken
     # callsign to a station whose voice has already been heard. Profiles build
@@ -217,7 +220,7 @@ _RUNTIME_KEYS = ("serial_port", "serial_baud", "gpio_power_pin",
                  "tx_lowpass_enabled", "rx_lowpass_enabled", "rx_hp_hz", "rx_deemph_enabled",
                  "tx_preemph_enabled", "tx_comp_enabled",
                  "rx_deemph_us", "rx_squelch_enabled", "asr_callsign_enabled",
-                 "asr_region",
+                 "asr_region", "asr_list_urls",
                  "rx_buffer_ms",
                  "audio_band_lock", "listen_band", "audio_dual", "audio_listen_device",
                  "wavelog_url", "wavelog_key", "wavelog_station_id",

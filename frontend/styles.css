@@ -3307,6 +3307,6 @@ body.theme-light .scan-clear.list-load{--ll:#0c7b71}
 .scan-clear.list-load.busy{opacity:1; animation:list-load-pulse 1.2s ease-in-out infinite}
 @keyframes list-load-pulse{50%{opacity:.45}}
 #asr-list-state{margin-left:14px}
-#asr-list-hint a{color:var(--cyan); word-break:break-all}
-body.theme-light #asr-list-hint a{color:#0c7b71}
+.list-url{margin-top:8px}
+.list-url input{font-size:11px}
 .confirm-msg{overflow-wrap:anywhere}

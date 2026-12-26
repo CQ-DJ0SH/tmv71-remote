@@ -64,7 +64,7 @@ from .models import (AsrManualRequest, AsrModsRequest, AudioDeviceRequest, Audio
                      AudioBufferRequest,
                      MemoryChannel, MixerSetRequest, PowerRequest,
                      PowerSwitchRequest, TonesRequest, DigiConfig, DigiTxRequest,
-                     SelcallConfig, SelcallTxRequest, AsrConfigRequest,
+                     SelcallConfig, SelcallTxRequest, AsrConfigRequest, AsrListUrlRequest,
                      AudioRecordRequest,
                      PttBandRequest, PttRequest, RadioInfo, RadioStatus,
                      Tone1750Request,
@@ -720,8 +720,30 @@ class CallsignService:
             date = os.path.getmtime(cache)
         except OSError:
             date = 0
+        std = callsign_list.register_url(settings.asr_region)
         return {"count": len(self._calls), "date": date,
-                "url": callsign_list.register_url(settings.asr_region), **self._list_job}
+                "url": self.list_url(settings.asr_region), "url_default": std,
+                **self._list_job}
+
+    @staticmethod
+    def list_url(region: str) -> str:
+        """Where the register of a region is fetched: the operator's address if
+        one is set in the settings, else the built-in one."""
+        own = (settings.asr_list_urls or {}).get(region, "")
+        return own or callsign_list.register_url(region)
+
+    def set_list_url(self, url: str) -> dict:
+        reg = settings.asr_region
+        urls = dict(settings.asr_list_urls or {})
+        url = (url or "").strip()
+        if url and url != callsign_list.register_url(reg):
+            urls[reg] = callsign_list.check_url(url)
+        else:
+            urls.pop(reg, None)                 # the built-in one needs no entry
+        settings.asr_list_urls = urls
+        save_runtime(asr_list_urls=urls)
+        self._broadcast({"t": "status", **self.status()})
+        return self.status()
 
     async def load_list(self) -> None:
         """Fetch the current Rufzeichenliste and rebuild the cache from it.
@@ -743,7 +765,8 @@ class CallsignService:
         self._list_job.update(busy=True, error="")
         self._broadcast({"t": "status", **self.status()})
         try:
-            await asyncio.to_thread(callsign_list.fetch_register, new, reg)
+            await asyncio.to_thread(callsign_list.fetch_register, new, reg,
+                                    self.list_url(reg))
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "app.callsign_list", "--region", reg, new, cache,
                 cwd=os.path.normpath(os.path.join(os.path.dirname(__file__), "..")),
@@ -3171,6 +3194,20 @@ async def asr_config_set(req: AsrConfigRequest) -> dict:
     if req.enabled is not None:
         return await callsign_svc.set_enabled(req.enabled)
     return callsign_svc.status()
+
+
+@app.post("/api/asr/list/url")
+async def asr_list_url(req: AsrListUrlRequest) -> dict:
+    """Set where the register of the current region is fetched from; an empty
+    address puts the built-in one back."""
+    if settings.asr_region not in callsign_list.REGISTER_URLS:
+        raise HTTPException(400, "no register to fetch for this region")
+    if callsign_svc._list_job["busy"]:
+        raise HTTPException(409, "the register is being loaded")
+    try:
+        return callsign_svc.set_list_url(req.url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/asr/list/load")
