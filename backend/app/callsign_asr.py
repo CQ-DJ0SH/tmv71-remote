@@ -13,6 +13,7 @@ required when the feature is switched on.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import List, Tuple
 
@@ -279,7 +280,29 @@ class CallsignRecognizer:
                         key=lambda kv: (kv[1][2], kv[1][0], -kv[1][1]), reverse=True)
         self.last_nbest = [c for c, _ in ranked]
         call, (conf, _rank, _valid) = ranked[0]
+        shares = self._shares(alts)
+        if shares is not None:                    # n-best: no word confidence, see _shares
+            conf = sum(share for share, alt in zip(shares, alts)
+                       if any(c == call for c, _ in self._extract_one(alt, keep_own=True)))
         return [(call, conf)]
+
+    @staticmethod
+    def _shares(alts: list):
+        """How likely each alternative is, as shares that add up to 1; None without scores.
+
+        With alternatives switched on Vosk gives no confidence per word (every word
+        would count as 1.0), only a score per alternative on a logarithmic scale.
+        The shares these scores stand for match the word confidence Vosk reports
+        without alternatives. The confidence of a callsign is then the share of the
+        alternatives that read it: 1.0 when all agree, less when some heard another
+        callsign or none."""
+        scores = [a.get("confidence") for a in alts]
+        if not all(isinstance(x, (int, float)) for x in scores):
+            return None
+        top = max(scores)
+        weights = [math.exp(x - top) for x in scores]
+        total = sum(weights)
+        return [w / total for w in weights]
 
     def _all_calls(self, alts: list) -> List[Tuple[str, float]]:
         """Every callsign of the utterance in the order spoken, our own included.
@@ -290,18 +313,24 @@ class CallsignRecognizer:
         so that their order is the spoken one: the alternative with the most
         assigned calls, then the most calls, then the more likely one."""
         best, best_key = [], (0, 0, 0)
+        read = []                                  # the calls of every alternative
         for rank, alt in enumerate(alts):
             calls = []
             for call, conf in self._extract_one(alt, keep_own=True):
                 if not calls or calls[-1][0] != call:      # a call repeated in one breath counts once
                     calls.append((call, conf))
+            read.append(calls)
             if not calls:
                 continue
             listed = sum(1 for c, _ in calls if self._is_valid and self._is_valid(c))
             key = (listed, len(calls), -rank)
             if not best or key > best_key:
                 best, best_key = calls, key
-        return best
+        shares = self._shares(alts)
+        if shares is None:
+            return best
+        return [(call, sum(share for share, calls in zip(shares, read) if any(c == call for c, _ in calls)))
+                for call, _ in best]
 
     def _extract_one(self, hyp: dict, keep_own: bool = False) -> List[Tuple[str, float]]:
         # (letter, confidence, start, end) for every word that maps to a letter/digit
