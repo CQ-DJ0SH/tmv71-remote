@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from typing import List, Tuple
 
@@ -128,11 +129,48 @@ GROUP_GAP_S = 0.9
 # Word boundaries differ a little between the alternatives of one utterance: a word counts
 # as inside the time of a call when its middle lies within it, give or take this much.
 SPAN_SLACK_S = 0.05
+# Two readings compete for the same stretch of an utterance when they overlap by more than this.
+SPAN_OVERLAP_S = 0.2
+# A six-character call replaces its assigned five-character beginning only when at least this
+# share of the alternatives heard the sixth letter.
+SIXTH_LETTER_MIN = 0.5
 
 # N-best rescoring: ask Vosk for this many alternative hypotheses per utterance
 # and pick the best callsign across all of them (preferring an assigned one). The
 # correct call is often not the top-1 text but is present in the alternatives.
-N_ALTERNATIVES = 10
+N_ALTERNATIVES = 30
+# The small models ship with a lattice beam of 2, which keeps only one or two readings of an
+# utterance: the right one is then often not among the alternatives at all. 4 costs no
+# measurable time on a Raspberry Pi 4 and lets the assigned-list rescue more calls.
+LATTICE_BEAM = 4.0
+
+
+def wide_model(model_dir: str) -> str:
+    """A copy of the model's settings with the wider lattice beam, beside the model: a folder
+    `<model>-wide` that links to the model's files and holds its own conf. The model itself is
+    left as it was downloaded. Returns the model unchanged if that cannot be written."""
+    src = os.path.abspath(model_dir)
+    conf = os.path.join(src, "conf", "model.conf")
+    try:
+        text = open(conf, encoding="utf-8").read()
+        wide = re.sub(r"(?m)^--lattice-beam=.*$", f"--lattice-beam={LATTICE_BEAM}", text)
+        if wide == text:
+            return model_dir
+        dst = src + "-wide"
+        os.makedirs(os.path.join(dst, "conf"), exist_ok=True)
+        for name in os.listdir(src):
+            link = os.path.join(dst, name)
+            if name != "conf" and not os.path.lexists(link):
+                os.symlink(os.path.join(src, name), link)
+        for name in os.listdir(os.path.join(src, "conf")):
+            body = wide if name == "model.conf" else open(os.path.join(src, "conf", name), encoding="utf-8").read()
+            target = os.path.join(dst, "conf", name)
+            if not os.path.exists(target) or open(target, encoding="utf-8").read() != body:
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(body)
+        return dst
+    except OSError:
+        return model_dir
 
 TARGET_SR = 16000
 _DECIM = 3               # 48 kHz radio audio -> 16 kHz for Vosk
@@ -209,7 +247,7 @@ class CallsignRecognizer:
         from vosk import Model, KaldiRecognizer, SetLogLevel  # lazy dependency
         SetLogLevel(-1)                       # silence per-frame + grammar logs
         self.region = region(region_code)
-        self._model = Model(model_dir)
+        self._model = Model(wide_model(model_dir))
         self._rec = KaldiRecognizer(self._model, TARGET_SR, self.region.grammar)
         self._rec.SetWords(True)              # per-word confidence for gating
         self._rec.SetMaxAlternatives(N_ALTERNATIVES)   # N-best for rescoring
@@ -257,36 +295,62 @@ class CallsignRecognizer:
         return solve(0)
 
     def _extract(self, result: dict) -> List[Tuple[str, float]]:
-        """N-best rescoring: collect callsign candidates across every alternative
-        hypothesis, then return the single best one for this utterance. Preference:
-        an assigned (list-valid) callsign first, then higher word-confidence, then
-        the earlier (more likely) alternative. Collapsing to one call per utterance
-        also dedupes a call spoken twice in a single breath."""
+        """N-best rescoring: the single best callsign of this utterance for "who is on
+        the air", our own left out. Each stretch of the utterance gives one call (see
+        _chosen); of these an assigned (list-valid) one wins, then the one the
+        alternatives agree on most."""
         alts = result.get("alternatives")
         if not alts:                              # no n-best (safety) -> single hyp
             alts = [result]
-        self.last_all = self._all_calls(alts)
+        self.last_all = [(c, conf) for c, conf, _v in self._chosen(alts, keep_own=True)]
         # raw words of the top hypothesis (what Vosk actually heard) — for the log
         self.last_text = (alts[0].get("text") or "").strip()
-        pool: dict = {}                           # call -> (conf, rank, valid)
-        where: dict = {}                          # call -> (start, end) in the hypothesis it came from
+        ranked = sorted(self._chosen(alts, keep_own=False), key=lambda c: (c[2], c[1]), reverse=True)
+        self.last_nbest = [c for c, _conf, _v in ranked]
+        return [ranked[0][:2]] if ranked else []
+
+    def _chosen(self, alts: list, keep_own: bool) -> list:
+        """One callsign per stretch of the utterance, in the order spoken, as
+        (call, confidence, assigned).
+
+        Every alternative may read a stretch differently. The readings that overlap
+        in time compete: of the assigned ones the call the alternatives agree on most
+        wins (see _agreement), so a rare reading far down the list no longer beats
+        the common one just because it is assigned too. A sixth letter counts only if
+        most alternatives heard it: "DL7AF tango" stays DL7AF although DL7AFL is
+        assigned and one alternative read it. Without an assigned reading the most
+        likely alternative's stands."""
+        found: dict = {}                          # call -> [rank, confidence, start, end]
         for rank, alt in enumerate(alts):
-            for call, conf, t0, t1 in self._spans_one(alt):
-                valid = bool(self._is_valid(call)) if self._is_valid else False
-                prev = pool.get(call)
-                if prev is None or conf > prev[0]:
-                    pool[call] = (conf, rank, valid)
-                    where[call] = (t0, t1)
-        if not pool:
-            self.last_nbest = []
-            return []
-        # rank all candidates the same way the winner is chosen (best first)
-        ranked = sorted(pool.items(),
-                        key=lambda kv: (kv[1][2], kv[1][0], -kv[1][1]), reverse=True)
-        self.last_nbest = [c for c, _ in ranked]
-        call, (conf, _rank, _valid) = ranked[0]
-        agreed = self._agreement(alts, call, *where[call])
-        return [(call, conf if agreed is None else agreed)]   # n-best: no word confidence, see _shares
+            for call, conf, t0, t1 in self._spans_one(alt, keep_own):
+                if call not in found:
+                    agreed = self._agreement(alts, call, t0, t1)
+                    found[call] = [rank, conf if agreed is None else agreed, t0, t1]
+        stretches: list = []                      # [start, end, {call: ...}]
+        for call, v in sorted(found.items(), key=lambda kv: kv[1][2]):
+            for st in stretches:
+                if v[2] < st[1] - SPAN_OVERLAP_S and v[3] > st[0] + SPAN_OVERLAP_S:
+                    st[0], st[1] = min(st[0], v[2]), max(st[1], v[3])
+                    st[2][call] = v
+                    break
+            else:
+                stretches.append([v[2], v[3], {call: v}])
+        out: list = []
+        for _t0, _t1, calls in stretches:
+            ok = {c: v for c, v in calls.items() if self._is_valid and self._is_valid(c)}
+            if ok:
+                win = max(ok, key=lambda c: (ok[c][1], -ok[c][0]))
+                longer = [c for c in ok if len(c) == len(win) + 1 and c.startswith(win)
+                          and ok[c][1] >= SIXTH_LETTER_MIN]
+                if longer:
+                    win = max(longer, key=lambda c: ok[c][1])
+                pick = (win, ok[win][1], True)
+            else:
+                win = min(calls, key=lambda c: calls[c][0])
+                pick = (win, calls[win][1], False)
+            if not out or out[-1][0] != pick[0]:  # a call repeated in one breath counts once
+                out.append(pick)
+        return out
 
     @staticmethod
     def _shares(alts: list):
@@ -309,26 +373,8 @@ class CallsignRecognizer:
 
         _extract answers "who is on the air" with one call. A pager needs the other
         reading of the same words: "DJ0SH from DO1YM" names two stations, and the
-        one being called is often our own. The calls come from a single hypothesis,
-        so that their order is the spoken one: the alternative with the most
-        assigned calls, then the most calls, then the more likely one."""
-        best, best_key = [], (0, 0, 0)
-        for rank, alt in enumerate(alts):
-            calls = []
-            for found in self._spans_one(alt, keep_own=True):
-                if not calls or calls[-1][0] != found[0]:  # a call repeated in one breath counts once
-                    calls.append(found)
-            if not calls:
-                continue
-            listed = sum(1 for c, *_ in calls if self._is_valid and self._is_valid(c))
-            key = (listed, len(calls), -rank)
-            if not best or key > best_key:
-                best, best_key = calls, key
-        out = []
-        for call, conf, t0, t1 in best:
-            agreed = self._agreement(alts, call, t0, t1)
-            out.append((call, conf if agreed is None else agreed))
-        return out
+        one being called is often our own."""
+        return [(c, conf) for c, conf, _v in self._chosen(alts, keep_own=True)]
 
     def _extract_one(self, hyp: dict, keep_own: bool = False) -> List[Tuple[str, float]]:
         return [(call, avg) for call, avg, _t0, _t1 in self._spans_one(hyp, keep_own)]
