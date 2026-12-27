@@ -145,9 +145,15 @@ function confirmDialog(message, opts = {}) {
   cancelBtn.textContent = opts.cancelText || "CANCEL";
   okBtn.className = opts.danger ? "btn-danger" : "btn-primary";
   cancelBtn.hidden = !!opts.info;            // a plain notice: OK only
+  // an optional second way to go on, between CANCEL and OK: resolves "alt"
+  const altBtn = $("#confirm-alt");
+  if (altBtn) { altBtn.hidden = !opts.altText; altBtn.textContent = opts.altText || ""; }
   return new Promise(resolve => {
+    const onAlt = () => close("alt");
+    altBtn?.addEventListener("click", onAlt);
     const close = val => {
       m.classList.remove("open");
+      altBtn?.removeEventListener("click", onAlt);
       okBtn.removeEventListener("click", onOk);
       cancelBtn.removeEventListener("click", onCancel);
       m.removeEventListener("mousedown", onBackdrop);
@@ -4482,18 +4488,32 @@ function overRelease(card) {
     asrModSync();                // no focused card -> MOD has nothing to act on
   }
 }
-// A voice assignment undone by hand: the profile behind it matched the wrong
-// station, so it goes (no undo — it relearns from the next labelled overs).
+// A voice assignment undone by hand. Two reasons, two outcomes: the profile
+// matched the wrong station, so it goes (no undo — it relearns from the next
+// labelled overs); or the profile is fine and the mark only stuck to the
+// previous speaker because the pause between two overs was too short — then
+// the card is let go and the profile stays.
+let overVoiceSkip = "";      // call whose voice match is ignored until this over ends
 async function overVoiceReject(card) {
   const call = card.dataset.call;
   // asked first: the profile is gone for good, and a slip on a green card has
   // already cost net control its voice once
   const ok = await confirmDialog(
-    `Wrong voice match? Releases ${callDisp(call)} and deletes its voice profile`
+    `${callDisp(call)} is marked by its voice.\n\n`
+    + `RELEASE ONLY takes the mark off and keeps the profile — for a mark that `
+    + `stayed on the previous speaker because the pause was too short.\n\n`
+    + `DELETE also removes the voice profile`
     + (card.dataset.vprof ? ` (${card.dataset.vprof} overs)` : "")
-    + ` — it learns again from scratch.`,
-    { title: "Delete voice profile", okText: "DELETE", danger: true });
+    + ` — for a wrong match; it learns again from scratch.`,
+    { title: "Voice match", okText: "DELETE", altText: "RELEASE ONLY", danger: true });
   if (!ok) return;
+  if (ok === "alt") {
+    overRelease(card);
+    if (overSpeaker === card) overSpeaker = null;
+    overVoiceSkip = call;        // or the next check of this over marks it again
+    toast(`${callDisp(call)} released — profile kept`);
+    return;
+  }
   overRelease(card);
   if (overSpeaker === card) overSpeaker = null;
   try {
@@ -4639,6 +4659,7 @@ function overIdle(quietStart) {
 // The over is over (3 s pause, or BUSY fell): the pick and the mark go with it.
 function overLetGo() {
   overUnpin();
+  overVoiceSkip = "";              // the over is done: the voice may mark it again
   if (!overCard) return;
   // Announced by somebody else: keep the mark for the station that was called.
   // The clock stays stopped until speech resumes or the next carrier comes up.
@@ -5219,6 +5240,7 @@ function asrVoice(m) {
   // not moved either, so what is highlighted and what the timer counts on can
   // never drift apart.
   if (!m.accept || !m.act || !card || overPin) return;
+  if (m.call === overVoiceSkip) return;          // just released by hand, this over
   overSpeaker = card;                            // the voice says who is talking
   asrMoveMark(card, true);
   overFocus(card, true);                         // no-op while a manual pin holds
