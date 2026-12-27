@@ -6125,8 +6125,9 @@ function renderLogRecent(data) {
 // log whose callsign contains the text; clearing it brings RECENT back. The Pi
 // keeps the log in memory (first search ~1 s, then instant).
 // the same filter as the backend, so "D-" is one character here as well
-const logSearchQ = () => ($("#log-search")?.value || "").toUpperCase().replace(/[^A-Z0-9/]/g, "");
-const logSearchActive = () => logSearchQ().length >= 2;
+// a callsign or a name (or part of either): blanks kept, a name has them
+const logSearchQ = () => ($("#log-search")?.value || "").trim().replace(/\s+/g, " ");
+const logSearchActive = () => logSearchQ().replace(/[^\p{L}\p{N}]/gu, "").length >= 2;
 let logSearchT = 0, logSearchSeq = 0;
 function logSearchInput() {
   clearTimeout(logSearchT);

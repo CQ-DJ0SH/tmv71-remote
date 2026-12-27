@@ -525,14 +525,27 @@ class LogCache:
     def clean(q: str) -> str:
         return "".join(c for c in (q or "").upper() if c.isalnum() or c == "/")
 
+    @staticmethod
+    def fold(s: str) -> str:
+        """A name as it is compared: lower case, accents and umlaut dots off
+        (Müller = Muller = MULLER), anything but letters and digits one blank."""
+        import unicodedata
+        s = unicodedata.normalize("NFKD", (s or "").casefold())
+        s = "".join(c if c.isalnum() else " " for c in s if not unicodedata.combining(c))
+        return " ".join(s.split())
+
     def search(self, q: str, limit: int = 250) -> dict:
-        q = self.clean(q)
-        if len(q) < 2:
-            return {"q": q, "short": True, "total": 0, "qsos": [], "log_size": 0}
+        """QSOs whose callsign or operator name contains `q`, newest first."""
+        shown = " ".join((q or "").split())[:40]
+        call, name = self.clean(q), self.fold(q)
+        if len(name.replace(" ", "")) < 2:
+            return {"q": shown, "short": True, "total": 0, "qsos": [], "log_size": 0}
         allq, stale = self.qsos()
-        hits = [r for r in allq if q in r.get("call", "").upper()]
+        hits = [r for r in allq
+                if (call and call in r.get("call", "").upper())
+                or name in self.fold(r.get("name", ""))]
         hits.sort(key=lambda r: (r.get("date", ""), r.get("time", "")), reverse=True)
-        return {"q": q, "total": len(hits), "qsos": hits[:limit],
+        return {"q": shown, "total": len(hits), "qsos": hits[:limit],
                 "log_size": len(allq), "stale": stale}
 
 

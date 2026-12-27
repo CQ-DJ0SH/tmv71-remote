@@ -2673,7 +2673,7 @@ _log_search_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="logsear
 
 @app.get("/api/log/search")
 async def log_search(q: str = "") -> dict:
-    """QSOs in the Wavelog log whose callsign contains `q`, newest first."""
+    """QSOs in the Wavelog log whose callsign or name contains `q`, newest first."""
     # on its own two threads: a Wavelog that hangs must never take the shared
     # worker pool (status polling, tuning, PTT) down with it
     try:
