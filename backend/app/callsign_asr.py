@@ -98,6 +98,7 @@ class Region:
         self.grammar = json.dumps(list(words) + ["[unk]"], ensure_ascii=False)
         self.call_re = re.compile(call)
         self.classes = classes              # licence class code -> label
+        self.lead = ""                      # the letter every call starts with, if there is one (see LEAD_MIN)
 
 
 REGIONS = {
@@ -117,6 +118,7 @@ def region(code: str = "") -> Region:
 # Kept for callers that predate the region split (and for tests): the German
 # tables under their old names.
 WORD_MAP = _DE_WORDS
+REGIONS["de"].lead = "D"
 GRAMMAR = REGIONS["de"].grammar
 CALL_RE = REGIONS["de"].call_re
 
@@ -134,6 +136,11 @@ SPAN_OVERLAP_S = 0.2
 # A six-character call replaces its assigned five-character beginning only when at least this
 # share of the alternatives heard the sixth letter.
 SIXTH_LETTER_MIN = 0.5
+# The first word of an over is often lost while the squelch opens: "hotel sieben bravo golf" for
+# DH7BG. Where every call starts with the same letter (D in Germany), a group that is an assigned
+# call but for that letter is taken as that call. The guessed letter halves its confidence, and
+# below this confidence it is not taken: a rare misreading that happens to fit the list stays out.
+LEAD_MIN = 0.25
 
 # N-best rescoring: ask Vosk for this many alternative hypotheses per utterance
 # and pick the best callsign across all of them (preferring an assigned one). The
@@ -326,6 +333,8 @@ class CallsignRecognizer:
                 if call not in found:
                     agreed = self._agreement(alts, call, t0, t1)
                     found[call] = [rank, conf if agreed is None else agreed, t0, t1]
+        for call, v in self._headless(alts, keep_own).items():
+            found.setdefault(call, v)
         stretches: list = []                      # [start, end, {call: ...}]
         for call, v in sorted(found.items(), key=lambda kv: kv[1][2]):
             for st in stretches:
@@ -394,16 +403,40 @@ class CallsignRecognizer:
                           float(w.get("start", 0.0)), float(w.get("end", 0.0))))
         return items
 
-    def _spans_one(self, hyp: dict, keep_own: bool = False) -> list:
-        """The calls of one hypothesis as (call, word confidence, start, end)."""
-        items = self._letters(hyp)
-        # group contiguous spelling; a pause starts a new group (see GROUP_GAP_S)
+    def _groups(self, hyp: dict) -> List[list]:
+        """The letters of one hypothesis, grouped: a pause starts a new group (see GROUP_GAP_S)."""
         groups: List[list] = []
-        for it in items:
+        for it in self._letters(hyp):
             if groups and it[2] - groups[-1][-1][3] <= GROUP_GAP_S:
                 groups[-1].append(it)
             else:
                 groups.append([it])
+        return groups
+
+    def _headless(self, alts: list, keep_own: bool) -> dict:
+        """Assigned calls of which only the leading letter was not heard (see LEAD_MIN),
+        as call -> [rank, confidence, start, end]."""
+        found: dict = {}
+        lead = self.region.lead
+        if not lead or not self._is_valid:
+            return found
+        for rank, alt in enumerate(alts):
+            for g in self._groups(alt):
+                heard = "".join(i[0] for i in g)
+                call = lead + heard
+                if call in found or not self.region.call_re.fullmatch(call) or not self._is_valid(call):
+                    continue
+                if call == self.own and not self.allow_own and not keep_own:
+                    continue
+                agreed = self._agreement(alts, heard, g[0][2], g[-1][3])
+                conf = (1.0 if agreed is None else agreed) / 2
+                if conf >= LEAD_MIN:
+                    found[call] = [rank, conf, g[0][2], g[-1][3]]
+        return found
+
+    def _spans_one(self, hyp: dict, keep_own: bool = False) -> list:
+        """The calls of one hypothesis as (call, word confidence, start, end)."""
+        groups = self._groups(hyp)
         out: list = []
         for g in groups:
             s = "".join(i[0] for i in g)
