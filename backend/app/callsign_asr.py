@@ -13,12 +13,16 @@ required when the feature is switched on.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
 from typing import List, Tuple
 
 import numpy as np
+
+log = logging.getLogger("tmv71.asr")
+READINGS_LOGGED = 8        # competing readings of one call written to the log at most
 
 # --- regions ---------------------------------------------------------------
 # One country's air differs from another's in three places: the model, the words
@@ -309,14 +313,14 @@ class CallsignRecognizer:
         alts = result.get("alternatives")
         if not alts:                              # no n-best (safety) -> single hyp
             alts = [result]
-        self.last_all = [(c, conf) for c, conf, _v in self._chosen(alts, keep_own=True)]
+        self.last_all = [(c, conf) for c, conf, _v in self._chosen(alts, keep_own=True, tell=True)]
         # raw words of the top hypothesis (what Vosk actually heard) — for the log
         self.last_text = (alts[0].get("text") or "").strip()
         ranked = sorted(self._chosen(alts, keep_own=False), key=lambda c: (c[2], c[1]), reverse=True)
         self.last_nbest = [c for c, _conf, _v in ranked]
         return [ranked[0][:2]] if ranked else []
 
-    def _chosen(self, alts: list, keep_own: bool) -> list:
+    def _chosen(self, alts: list, keep_own: bool, tell: bool = False) -> list:
         """One callsign per stretch of the utterance, in the order spoken, as
         (call, confidence, assigned).
 
@@ -326,7 +330,11 @@ class CallsignRecognizer:
         the common one just because it is assigned too. A sixth letter counts only if
         most alternatives heard it: "DL7AF tango" stays DL7AF although DL7AFL is
         assigned and one alternative read it. Without an assigned reading the most
-        likely alternative's stands."""
+        likely alternative's stands.
+
+        With `tell` the competing readings of every stretch go to the log, each with
+        its agreement, so a low confidence can be traced: which other readings took
+        the rest. "*" marks an assigned call, "<" the one taken."""
         found: dict = {}                          # call -> [rank, confidence, start, end]
         for rank, alt in enumerate(alts):
             for call, conf, t0, t1 in self._spans_one(alt, keep_own):
@@ -357,6 +365,12 @@ class CallsignRecognizer:
             else:
                 win = min(calls, key=lambda c: calls[c][0])
                 pick = (win, calls[win][1], False)
+            if tell:
+                order = sorted(calls, key=lambda c: (-calls[c][1], calls[c][0]))
+                log.info("asr readings (%d alternatives): %s%s", len(alts),
+                         ", ".join("%s%s %.2f%s" % (c, "*" if c in ok else "", calls[c][1], " <" if c == win else "")
+                                   for c in order[:READINGS_LOGGED]),
+                         " and %d more" % (len(order) - READINGS_LOGGED) if len(order) > READINGS_LOGGED else "")
             if not out or out[-1][0] != pick[0]:  # a call repeated in one breath counts once
                 out.append(pick)
         return out
