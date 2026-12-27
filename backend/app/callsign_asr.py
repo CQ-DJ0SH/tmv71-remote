@@ -125,6 +125,9 @@ CALL_RE = REGIONS["de"].call_re
 # Kept generous: splitting a slowly spelled call mid-way loses its last letters,
 # whereas two calls running together are resolved by _tile() anyway.
 GROUP_GAP_S = 0.9
+# Word boundaries differ a little between the alternatives of one utterance: a word counts
+# as inside the time of a call when its middle lies within it, give or take this much.
+SPAN_SLACK_S = 0.05
 
 # N-best rescoring: ask Vosk for this many alternative hypotheses per utterance
 # and pick the best callsign across all of them (preferring an assigned one). The
@@ -266,12 +269,14 @@ class CallsignRecognizer:
         # raw words of the top hypothesis (what Vosk actually heard) — for the log
         self.last_text = (alts[0].get("text") or "").strip()
         pool: dict = {}                           # call -> (conf, rank, valid)
+        where: dict = {}                          # call -> (start, end) in the hypothesis it came from
         for rank, alt in enumerate(alts):
-            for call, conf in self._extract_one(alt):
+            for call, conf, t0, t1 in self._spans_one(alt):
                 valid = bool(self._is_valid(call)) if self._is_valid else False
                 prev = pool.get(call)
                 if prev is None or conf > prev[0]:
                     pool[call] = (conf, rank, valid)
+                    where[call] = (t0, t1)
         if not pool:
             self.last_nbest = []
             return []
@@ -280,11 +285,8 @@ class CallsignRecognizer:
                         key=lambda kv: (kv[1][2], kv[1][0], -kv[1][1]), reverse=True)
         self.last_nbest = [c for c, _ in ranked]
         call, (conf, _rank, _valid) = ranked[0]
-        shares = self._shares(alts)
-        if shares is not None:                    # n-best: no word confidence, see _shares
-            conf = sum(share for share, alt in zip(shares, alts)
-                       if any(c == call for c, _ in self._extract_one(alt, keep_own=True)))
-        return [(call, conf)]
+        agreed = self._agreement(alts, call, *where[call])
+        return [(call, conf if agreed is None else agreed)]   # n-best: no word confidence, see _shares
 
     @staticmethod
     def _shares(alts: list):
@@ -293,9 +295,7 @@ class CallsignRecognizer:
         With alternatives switched on Vosk gives no confidence per word (every word
         would count as 1.0), only a score per alternative on a logarithmic scale.
         The shares these scores stand for match the word confidence Vosk reports
-        without alternatives. The confidence of a callsign is then the share of the
-        alternatives that read it: 1.0 when all agree, less when some heard another
-        callsign or none."""
+        without alternatives; _agreement turns them into the confidence of a call."""
         scores = [a.get("confidence") for a in alts]
         if not all(isinstance(x, (int, float)) for x in scores):
             return None
@@ -313,27 +313,28 @@ class CallsignRecognizer:
         so that their order is the spoken one: the alternative with the most
         assigned calls, then the most calls, then the more likely one."""
         best, best_key = [], (0, 0, 0)
-        read = []                                  # the calls of every alternative
         for rank, alt in enumerate(alts):
             calls = []
-            for call, conf in self._extract_one(alt, keep_own=True):
-                if not calls or calls[-1][0] != call:      # a call repeated in one breath counts once
-                    calls.append((call, conf))
-            read.append(calls)
+            for found in self._spans_one(alt, keep_own=True):
+                if not calls or calls[-1][0] != found[0]:  # a call repeated in one breath counts once
+                    calls.append(found)
             if not calls:
                 continue
-            listed = sum(1 for c, _ in calls if self._is_valid and self._is_valid(c))
+            listed = sum(1 for c, *_ in calls if self._is_valid and self._is_valid(c))
             key = (listed, len(calls), -rank)
             if not best or key > best_key:
                 best, best_key = calls, key
-        shares = self._shares(alts)
-        if shares is None:
-            return best
-        return [(call, sum(share for share, calls in zip(shares, read) if any(c == call for c, _ in calls)))
-                for call, _ in best]
+        out = []
+        for call, conf, t0, t1 in best:
+            agreed = self._agreement(alts, call, t0, t1)
+            out.append((call, conf if agreed is None else agreed))
+        return out
 
     def _extract_one(self, hyp: dict, keep_own: bool = False) -> List[Tuple[str, float]]:
-        # (letter, confidence, start, end) for every word that maps to a letter/digit
+        return [(call, avg) for call, avg, _t0, _t1 in self._spans_one(hyp, keep_own)]
+
+    def _letters(self, hyp: dict) -> list:
+        """(letter, confidence, start, end) for every word that maps to a letter/digit."""
         items = []
         for w in hyp.get("result") or []:
             word = w.get("word", "")
@@ -345,6 +346,11 @@ class CallsignRecognizer:
                 continue
             items.append((ch, float(w.get("conf", 1.0)),
                           float(w.get("start", 0.0)), float(w.get("end", 0.0))))
+        return items
+
+    def _spans_one(self, hyp: dict, keep_own: bool = False) -> list:
+        """The calls of one hypothesis as (call, word confidence, start, end)."""
+        items = self._letters(hyp)
         # group contiguous spelling; a pause starts a new group (see GROUP_GAP_S)
         groups: List[list] = []
         for it in items:
@@ -352,7 +358,7 @@ class CallsignRecognizer:
                 groups[-1].append(it)
             else:
                 groups.append([it])
-        out: List[Tuple[str, float]] = []
+        out: list = []
         for g in groups:
             s = "".join(i[0] for i in g)
             confs = [i[1] for i in g]
@@ -367,8 +373,24 @@ class CallsignRecognizer:
                 call = s[a:b]
                 if (call == self.own and not self.allow_own and not keep_own) or avg < self.min_conf:
                     continue
-                out.append((call, avg))
+                out.append((call, avg, g[a][2], g[b - 1][3]))
         return out
+
+    def _agreement(self, alts: list, call: str, t0: float, t1: float):
+        """Confidence of a call spoken from t0 to t1: the share of the alternatives
+        that read the same letters in that time, each weighted by how likely it is.
+        A word an alternative heard before or after the call does not count against
+        it. None without scores, then the word confidence stays."""
+        shares = self._shares(alts)
+        if shares is None:
+            return None
+        total = 0.0
+        for share, alt in zip(shares, alts):
+            said = "".join(ch for ch, _c, a, b in self._letters(alt)
+                           if t0 - SPAN_SLACK_S <= (a + b) / 2 <= t1 + SPAN_SLACK_S)
+            if said == call:
+                total += share
+        return total
 
     def _shape(self, x16: np.ndarray) -> np.ndarray:
         """De-emphasis + high-pass (overlap-save, continuous across chunks);
